@@ -21,6 +21,7 @@ pjsip-linked = ["pjsua-safe/pjsip-linked"]
 amr-linked = ["amr-safe/amr-linked"]
 
 [dependencies]
+portable-atomic = { version = "1", features = ["fallback"] }
 pjsua-safe = { path = "../pjsua-safe" }
 amr-safe = { path = "../amr-safe" }
 clap = { version = "4", features = ["derive"] }

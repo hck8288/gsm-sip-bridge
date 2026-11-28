@@ -22,9 +22,10 @@ use crate::amr_forward::{compatible, AmrLegParams, MediaPath, Reason, SdpLeg};
 use crate::ims::amr_rtp::AmrKind;
 use crate::vowifi::control::{write_msg, ControlMessage};
 use pjsua_safe::{ClientMedia, OfferCheck, OfferedAudio};
+use portable_atomic::AtomicU64;
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 

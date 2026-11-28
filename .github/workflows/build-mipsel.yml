@@ -1,0 +1,342 @@
+name: Build mipsel binary (EC20 / GL-MiFi (big-endian MIPS))
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["ec20-ecm"]
+
+env:
+  PJSIP_VERSION: "2.16"
+  PREFIX: ${{ github.workspace }}/prefix
+  CROSS: /opt/musl-mips-cross
+
+jobs:
+  # Cheap canary: ring (rustls' crypto) is the dependency most likely to lack
+  # mipsel support. Fail fast before spending 40 minutes on the toolchain/PJSIP.
+  probe-mipsel:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install mipsel cross toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config gcc-mips-linux-gnu g++-mips-linux-gnu
+
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+
+      - name: Probe ring + libc for mipsel
+        env:
+          CC_mips_unknown_linux_gnu: mips-linux-gnu-gcc
+          AR_mips_unknown_linux_gnu: mips-linux-gnu-ar
+          CARGO_TARGET_MIPS_UNKNOWN_LINUX_GNU_LINKER: mips-linux-gnu-gcc
+          RUSTFLAGS: "-C target-feature=+crt-static -C relocation-model=static -C link-self-contained=no -C link-arg=-L/opt/musl-mips-cross/mips-linux-musl/lib -C link-arg=-lgcc"
+        run: |
+          set -eux
+          mkdir -p /tmp/probe/src
+          cd /tmp/probe
+          cat > Cargo.toml <<'EOF'
+          [package]
+          name = "probe"
+          version = "0.0.0"
+          edition = "2021"
+          [dependencies]
+          ring = "0.17.14"
+          libc = "0.2"
+          EOF
+          cat > src/main.rs <<'EOF'
+          fn main() {
+              let _ = ring::digest::digest(&ring::digest::SHA256, b"x");
+              println!("{}", std::mem::size_of::<libc::c_int>());
+          }
+          EOF
+          cargo build --release --target mips-unknown-linux-gnu \
+            -Z build-std=std,panic_abort
+          file target/mips-unknown-linux-gnu/release/probe
+
+  build-mipsel:
+    needs: probe-mipsel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config clang libclang-dev cmake ninja-build \
+            autoconf automake libtool autotools-dev gperf bison flex m4 texinfo gawk patch \
+            libgmp-dev libmpc-dev libmpfr-dev \
+            wget xz-utils bzip2 file python3 perl git
+
+      - name: Restore cached musl cross toolchain
+        id: tc-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CROSS }}
+          key: musl-cross-mips-1.2.4-v1
+
+      - name: Build mips-linux-musl toolchain (musl-cross-make)
+        if: steps.tc-cache.outputs.cache-hit != 'true'
+        run: |
+          set -eux
+          git clone --depth=1 https://github.com/richfelker/musl-cross-make /tmp/mcm
+          cd /tmp/mcm
+          printf 'TARGET = mips-linux-musl\nOUTPUT = %s\nMUSL_VER = 1.2.4\n' "$CROSS" > config.mak
+          make -j"$(nproc)" install
+          "$CROSS/bin/mips-linux-musl-gcc" --version
+
+      - name: Save musl toolchain cache
+        if: steps.tc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CROSS }}
+          key: musl-cross-mips-1.2.4-v1
+
+      - name: Configure cross environment
+        run: |
+          cat >> "$GITHUB_ENV" <<EOF
+          CC=${{ env.CROSS }}/bin/mips-linux-musl-gcc
+          CXX=${{ env.CROSS }}/bin/mips-linux-musl-g++
+          AR=${{ env.CROSS }}/bin/mips-linux-musl-ar
+          RANLIB=${{ env.CROSS }}/bin/mips-linux-musl-ranlib
+          STRIP=${{ env.CROSS }}/bin/mips-linux-musl-strip
+          PKG_CONFIG_PATH=${{ github.workspace }}/prefix/lib/pkgconfig
+          PKG_CONFIG_ALLOW_CROSS=1
+          PJSUA_SYS_STATIC=1
+          EOF
+          mkdir -p "$PREFIX"
+          echo "MUSL_SYSROOT=$($CROSS/bin/mips-linux-musl-gcc -print-sysroot)" >> "$GITHUB_ENV"
+          cat "$GITHUB_ENV"
+
+      - name: Restore cached native deps
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.PREFIX }}
+          key: mips-musl-static-deps-pjsip${{ env.PJSIP_VERSION }}-v1
+
+      - name: Build codecs (opencore-amr, vo-amrwbenc, opus)
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          set -eux
+          cd /tmp
+          wget -q https://downloads.sourceforge.net/project/opencore-amr/opencore-amr/opencore-amr-0.1.6.tar.gz
+          tar xzf opencore-amr-0.1.6.tar.gz
+          cd opencore-amr-0.1.6
+          cp /usr/share/misc/config.sub /usr/share/misc/config.guess . 2>/dev/null || true
+          ./configure --host=mips-linux-musl --prefix="$PREFIX" --disable-shared --enable-static
+          make -j"$(nproc)"
+          make install
+          cd /tmp
+          wget -q https://downloads.sourceforge.net/project/opencore-amr/vo-amrwbenc/vo-amrwbenc-0.1.3.tar.gz
+          tar xzf vo-amrwbenc-0.1.3.tar.gz
+          cd vo-amrwbenc-0.1.3
+          cp /usr/share/misc/config.sub /usr/share/misc/config.guess . 2>/dev/null || true
+          ./configure --host=mips-linux-musl --prefix="$PREFIX" --disable-shared --enable-static
+          make -j"$(nproc)"
+          make install
+          cd /tmp
+          wget -q https://downloads.xiph.org/releases/opus/opus-1.4.tar.gz
+          tar xzf opus-1.4.tar.gz
+          cd opus-1.4
+          cp /usr/share/misc/config.sub /usr/share/misc/config.guess . 2>/dev/null || true
+          ./configure --host=mips-linux-musl --prefix="$PREFIX" --disable-shared --enable-static \
+            --disable-doc --disable-extra-programs
+          make -j"$(nproc)"
+          make install
+
+      - name: Build alsa-lib (static)
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          set -eux
+          cd /tmp
+          wget -q https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.12.tar.bz2
+          tar xjf alsa-lib-1.2.12.tar.bz2
+          cd alsa-lib-1.2.12
+          cp /usr/share/misc/config.sub /usr/share/misc/config.guess . 2>/dev/null || true
+          ./configure --host=mips-linux-musl --prefix="$PREFIX" --disable-shared --enable-static \
+            --disable-python --without-debug
+          make -j"$(nproc)"
+          make install
+
+      - name: Build util-linux libuuid (static)
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          set -eux
+          cd /tmp
+          wget -q https://www.kernel.org/pub/linux/utils/util-linux/v2.39/util-linux-2.39.3.tar.xz
+          tar xJf util-linux-2.39.3.tar.xz
+          cd util-linux-2.39.3
+          cp /usr/share/misc/config.sub /usr/share/misc/config.guess . 2>/dev/null || true
+          ./configure --host=mips-linux-musl --prefix="$PREFIX" \
+            --disable-all-programs --enable-libuuid --disable-nls --without-python \
+            --disable-shared --enable-static
+          make -j"$(nproc)"
+          make install
+
+      - name: Build pcsc-lite (static)
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          set -eux
+          cd /tmp
+          # Debian's "orig" tarball is the upstream release: it ships a
+          # generated ./configure, unlike the GitHub tag archive.
+          wget -q https://deb.debian.org/debian/pool/main/p/pcsc-lite/pcsc-lite_1.9.9.orig.tar.bz2
+          tar xjf pcsc-lite_1.9.9.orig.tar.bz2
+          cd pcsc-lite-1.9.9
+          cp /usr/share/misc/config.sub /usr/share/misc/config.guess . 2>/dev/null || true
+          ./configure --host=mips-linux-musl --prefix="$PREFIX" \
+            --disable-shared --enable-static \
+            --disable-usb --disable-libudev --disable-libsystemd --disable-documentation \
+            --with-systemdsystemunitdir="$PREFIX/lib/systemd/system"
+          make -j"$(nproc)"
+          make install
+
+      - name: Build PJSIP ${{ env.PJSIP_VERSION }} (static)
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        env:
+          PJSIP_VERSION: ${{ env.PJSIP_VERSION }}
+        run: |
+          set -eux
+          cd /tmp
+          wget -q "https://github.com/pjsip/pjproject/archive/refs/tags/${PJSIP_VERSION}.tar.gz"
+          tar xzf "${PJSIP_VERSION}.tar.gz"
+          cd "pjproject-${PJSIP_VERSION}"
+          cp "$GITHUB_WORKSPACE/docker/pjsip-config-site.h" pjlib/include/pj/config_site.h
+          ./configure --host=mips-linux-musl --prefix="$PREFIX" \
+            --disable-shared --enable-static \
+            --disable-video --disable-v4l2 --disable-libwebrtc --with-external-pa=no \
+            --with-opencore-amr="$PREFIX" --with-opencore-amrwbenc="$PREFIX" --with-opus="$PREFIX" \
+            CFLAGS="-fPIC"
+          for m in PJMEDIA_HAS_OPENCORE_AMRNB_CODEC PJMEDIA_HAS_OPENCORE_AMRWB_CODEC PJMEDIA_HAS_OPUS_CODEC; do
+            grep -Eq "#define ${m}[[:space:]]+1" pjmedia/include/pjmedia-codec/config_auto.h \
+              || { echo "pjproject did not enable ${m}" >&2; exit 1; }
+          done
+          make -j"$(nproc)" dep
+          make -j"$(nproc)"
+          make install
+
+      - name: Save native deps cache
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.PREFIX }}
+          key: mips-musl-static-deps-pjsip${{ env.PJSIP_VERSION }}-v1
+
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+
+      - name: Drop libudev requirement from serialport
+        # The bridge pins its modem port in config; enumeration via libudev is
+        # not needed, and cross-building eudev is not worth it.
+        run: |
+          set -eux
+          sed -i 's/^serialport = "4"$/serialport = { version = "4", default-features = false }/' gsm-sip-bridge/Cargo.toml
+          grep -n '^serialport' gsm-sip-bridge/Cargo.toml
+
+      - name: Patch prometheus for targets without 64-bit atomics
+        # prometheus 0.13.4 imports std::sync::atomic::AtomicU64/AtomicI64
+        # unconditionally; mipsel has neither. Vendor it and swap in
+        # portable-atomic (same API, lock-based fallback where needed).
+        run: |
+          set -eux
+          mkdir -p vendor
+          curl -sL https://static.crates.io/crates/prometheus/prometheus-0.13.4.crate | tar xz -C vendor
+          mv vendor/prometheus-0.13.4 vendor/prometheus
+          python3 - <<'PYEOF'
+          import pathlib
+          base = pathlib.Path("vendor/prometheus")
+          def sub(rel, old, new):
+              p = base / rel
+              s = p.read_text()
+              assert old in s, (rel, "pattern missing")
+              p.write_text(s.replace(old, new))
+          sub("src/atomic64.rs",
+              "use std::sync::atomic::{AtomicI64 as StdAtomicI64, AtomicU64 as StdAtomicU64, Ordering};",
+              "use std::sync::atomic::Ordering;\nuse portable_atomic::{AtomicI64 as StdAtomicI64, AtomicU64 as StdAtomicU64};")
+          sub("src/histogram.rs",
+              "use std::sync::{\n    atomic::{AtomicU64 as StdAtomicU64, Ordering},\n    Arc, Mutex,\n};",
+              "use std::sync::atomic::Ordering;\nuse std::sync::{Arc, Mutex};\nuse portable_atomic::AtomicU64 as StdAtomicU64;")
+          sub("src/timer.rs",
+              "use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};",
+              "use std::sync::atomic::{AtomicBool, Ordering};\nuse portable_atomic::AtomicU64;")
+          with open(base / "Cargo.toml", "a") as f:
+              f.write('\n[dependencies.portable-atomic]\nversion = "^1"\nfeatures = ["fallback"]\n')
+          PYEOF
+          printf '\n[patch.crates-io]\nprometheus = { path = "vendor/prometheus" }\n' >> Cargo.toml
+          tail -5 Cargo.toml
+
+      - name: Provide libunwind for Rust musl
+        # rustc links -lunwind for the musl target; musl-cross ships the same
+        # unwinder symbols in libgcc_eh.a. Link them in under that name.
+        run: |
+          set -eux
+          SYS="$CROSS/mips-linux-musl"
+          find "$CROSS" -name 'libgcc_eh.a' -o -name 'libunwind.a' | head -20 || true
+          EH=$(find "$CROSS" -name 'libgcc_eh.a' | head -n1 || true)
+          [ -n "$EH" ] || EH=$(find "$CROSS" -name 'libunwind.a' | head -n1 || true)
+          if [ -n "$EH" ]; then
+            ln -sf "$EH" "$SYS/lib/libunwind.a"
+          else
+            # No unwinder in the toolchain: an empty archive satisfies -lunwind;
+            # panic_abort std does not pull _Unwind_* symbols in this build.
+            /opt/musl-mips-cross/bin/mips-linux-musl-ar rcs "$SYS/lib/libunwind.a"
+          fi
+          ls -l "$SYS/lib/libunwind.a"
+
+      - name: Diagnose musl crt objects
+        run: |
+          set -eux
+          $CC -print-search-dirs || true
+          for o in crt1.o rcrt1.o crti.o crtn.o crtbeginS.o crtendS.o; do
+            echo "$o -> $($CC -print-file-name=$o)"
+          done
+          find "$CROSS" -name 'crt*.o' | head -30
+
+      - name: Build gsm-sip-bridge for mipsel
+        env:
+          CC_mips_unknown_linux_musl: ${{ env.CROSS }}/bin/mips-linux-musl-gcc
+          CXX_mips_unknown_linux_musl: ${{ env.CROSS }}/bin/mips-linux-musl-g++
+          AR_mips_unknown_linux_musl: ${{ env.CROSS }}/bin/mips-linux-musl-ar
+          CARGO_TARGET_MIPS_UNKNOWN_LINUX_MUSL_LINKER: ${{ env.CROSS }}/bin/mips-linux-musl-gcc
+          RUSTFLAGS: "-C target-feature=+crt-static -C relocation-model=static -C link-self-contained=no -C link-arg=-L/opt/musl-mips-cross/mips-linux-musl/lib -C link-arg=-lgcc"
+          RUSTUP_TOOLCHAIN: nightly
+          BINDGEN_EXTRA_CLANG_ARGS: "--target=mips-linux-musl -isystem ${{ env.MUSL_SYSROOT }}/include -I${{ github.workspace }}/prefix/include"
+          LIBCLANG_PATH: /usr/lib/llvm-18/lib
+        run: |
+          set -eux
+          cargo build --release \
+            --target mips-unknown-linux-musl \
+            -p gsm-sip-bridge --bin gsm-sip-bridge \
+            --features gsm-sip-bridge/pjsip-linked,gsm-sip-bridge/amr-linked \
+            -Z build-std=std,panic_abort
+          BIN="target/mips-unknown-linux-musl/release/gsm-sip-bridge"
+          test -f "$BIN"
+          "$STRIP" "$BIN" || true
+          file "$BIN"
+          ls -lh "$BIN"
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gsm-sip-bridge-mips
+          path: target/mips-unknown-linux-musl/release/gsm-sip-bridge
+          if-no-files-found: error
+
+      - name: Publish release asset
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: mips-${{ github.run_number }}
+          name: mips build ${{ github.run_number }}
+          files: target/mips-unknown-linux-musl/release/gsm-sip-bridge
+          fail_on_unmatched_files: true

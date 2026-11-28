@@ -9,11 +9,12 @@
 //! written against the trait, not against `std::process` directly, so it can be
 //! exercised in tests without root, hardware, or any of those real processes.
 
+use portable_atomic::AtomicU64;
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 /// One long-running child process this feature's supervisors start (charon,
@@ -1021,8 +1022,8 @@ pub use mock::MockCommandRunner;
 #[cfg(test)]
 mod mock {
     use super::*;
+    use portable_atomic::AtomicU64;
     use std::collections::HashMap as Map;
-    use std::sync::atomic::AtomicU64;
     use std::sync::Mutex;
 
     #[derive(Debug, Clone, Default)]

@@ -9,7 +9,8 @@
 //! without a modem, a SIM or a carrier — unusually for this project, and the
 //! reason the plan front-loads it.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use portable_atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 

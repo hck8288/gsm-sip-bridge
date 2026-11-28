@@ -40,7 +40,8 @@
 //! the build rather than silently turning this module into a false-restart
 //! generator.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use portable_atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 /// How often the watchdog samples progress. Two consecutive over-budget

@@ -172,8 +172,8 @@ pub fn relay_rtp(
     carrier: UdpSocket,
     veth: UdpSocket,
     stop: Arc<AtomicBool>,
-    carrier_rx: Arc<std::sync::atomic::AtomicU64>,
-    pbx_rx: Arc<std::sync::atomic::AtomicU64>,
+    carrier_rx: Arc<portable_atomic::AtomicU64>,
+    pbx_rx: Arc<portable_atomic::AtomicU64>,
     carrier_dtmf_pt: Option<u8>,
     veth_dtmf_pt: Option<u8>,
     rtcp: Option<crate::ims::rtcp::CarrierRtcpBundle>,
@@ -247,7 +247,7 @@ fn forward(
     src: UdpSocket,
     dst: UdpSocket,
     stop: Arc<AtomicBool>,
-    counter: Arc<std::sync::atomic::AtomicU64>,
+    counter: Arc<portable_atomic::AtomicU64>,
     src_dtmf_pt: Option<u8>,
     dst_dtmf_pt: Option<u8>,
     direction: &'static str,
@@ -396,7 +396,7 @@ mod tests {
             .unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_clone = stop.clone();
-        let counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counter = Arc::new(portable_atomic::AtomicU64::new(0));
         let handle = std::thread::spawn(move || {
             forward(
                 src_recv,
@@ -479,7 +479,7 @@ mod tests {
             .unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_clone = stop.clone();
-        let counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counter = Arc::new(portable_atomic::AtomicU64::new(0));
         let handle = std::thread::spawn(move || {
             forward(
                 src_recv, dst_send, stop_clone, counter, None, None, "test", None,

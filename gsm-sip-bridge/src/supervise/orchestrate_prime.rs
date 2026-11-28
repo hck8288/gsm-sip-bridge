@@ -733,7 +733,8 @@ mod tests {
     /// (thread id + a monotonic counter) is sufficient to keep concurrently
     /// run tests from colliding on the same file.
     fn uuid_like_suffix() -> String {
-        use std::sync::atomic::{AtomicU64, Ordering};
+        use portable_atomic::AtomicU64;
+        use std::sync::atomic::Ordering;
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         format!(
             "{:?}-{}-{}",

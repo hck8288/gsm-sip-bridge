@@ -2,9 +2,10 @@ use crate::error::PjsipError;
 #[cfg(feature = "pjsip-linked")]
 use crate::error::PJ_SUCCESS;
 use crate::log_bridge;
-use std::sync::atomic::{AtomicBool, Ordering};
+use portable_atomic::AtomicU64;
 #[cfg(feature = "pjsip-linked")]
-use std::sync::atomic::{AtomicI32, AtomicU64};
+use std::sync::atomic::AtomicI32;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(any(test, feature = "pjsip-linked"))]
 use std::sync::{LazyLock, Mutex};
 

@@ -30,10 +30,11 @@
 use crate::control::protocol::{
     AgentDetails, AgentKind, AgentReport, AgentState, ControlCmd, ObservedEvent,
 };
+use portable_atomic::AtomicU64;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;

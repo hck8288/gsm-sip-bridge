@@ -457,7 +457,7 @@ fn relay_direction(
     dst_codec: ChosenCodec,
     direction: &'static str,
     stop: Arc<AtomicBool>,
-    counter: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    counter: std::sync::Arc<portable_atomic::AtomicU64>,
     rtcp: Option<super::rtcp::RelayRtcpRole>,
 ) {
     let frame_samples = dst_codec.codec.frame_samples();

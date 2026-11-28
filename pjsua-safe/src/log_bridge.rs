@@ -1,4 +1,5 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use portable_atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 /// Running count of ALSA capture overruns (GSM→SIP audio loss) seen in PJMEDIA logs.
 static CAPTURE_OVERRUNS: AtomicU64 = AtomicU64::new(0);
