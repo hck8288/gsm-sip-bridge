@@ -3085,6 +3085,35 @@ impl LoopState {
                     ));
                     return;
                 }
+                // RFC 4028 session refresh: a re-INVITE with a new CSeq and
+                // no body re-states `Session-Expires` without renegotiating
+                // anything. China Unicom's SBC sends one immediately after it
+                // answers an inbound call; declining it with 488 made the
+                // caller hang up ~0.2 s later, before media could flow.
+                // Re-state the cached answer (media unchanged) and echo the
+                // offered `Session-Expires` so the timer keeps running.
+                if req.body_bytes.is_empty() {
+                    let cached = call
+                        .answered_invite
+                        .as_ref()
+                        .expect("an active call always carries its cached answer");
+                    let mut headers =
+                        inbound::uas_answer_headers(&p.reg_cfg.access_network_info).to_vec();
+                    if let Some(session_expires) = req.header("Session-Expires") {
+                        headers.push(("Session-Expires", session_expires));
+                    }
+                    tracing::info!(call_id = %call.call_id, "answering session-refresh re-INVITE");
+                    let _ = sink.send(&build_uas_response_with_headers(
+                        200,
+                        "OK",
+                        req,
+                        Some(&call.to_tag),
+                        Some(&cached.contact),
+                        Some(&cached.answer_sdp),
+                        &headers,
+                    ));
+                    return;
+                }
                 // A genuine re-INVITE: we don't support renegotiating a call
                 // already in progress, but the line is not busy — say so
                 // honestly instead of claiming `486 Busy Here`
