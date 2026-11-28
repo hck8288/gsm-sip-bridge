@@ -100,6 +100,10 @@ pub struct CallConfig {
     /// narrowband led the list, making the call's audio — and any quality
     /// judgement from it — worthless.
     pub codec_offer: sdp::CodecOffer,
+    /// Optional MTSI-shaped originating headers (`icsi`, `preferred_identity`,
+    /// ...) — the VoLTE call path sets them so the S-CSCF matches its MMTel
+    /// voice service profile; the `ims-call` diagnostic keeps the empty set.
+    pub originating_headers: crate::config::OriginatingHeaders,
 }
 
 /// Echo behaviour for a diagnostic call.
@@ -243,9 +247,11 @@ pub fn run_call(cfg: &CallConfig) -> BridgeResult<CallOutcome> {
         branch: &branch,
         body: &offer,
         security_verify: session.security_verify(),
-        // The standalone `ims-call` probe has no carrier config behind it;
-        // it always sends the minimal set.
-        originating_headers: crate::config::OriginatingHeaders::default(),
+        // The access type is the one this registration actually used: over
+        // LTE that is E-UTRAN, and the network rejects an INVITE whose PANI
+        // claims WLAN on an LTE bearer (China Unicom: 403 Forbidden).
+        access_network_info: Some(&cfg.register.access_network_info),
+        originating_headers: cfg.originating_headers,
     });
 
     tracing::info!(callee = %cfg.callee, "sending INVITE");
@@ -684,6 +690,10 @@ pub(crate) struct InviteParts<'a> {
     /// `Security-Verify` value (RFC 3329 §2.3.1) — `None` when the
     /// registration negotiated no Gm SA.
     pub(crate) security_verify: Option<&'a str>,
+    /// The access-network token for `P-Access-Network-Info`: LTE calls must
+    /// describe E-UTRAN, VoWiFi calls WLAN. `None` keeps the historical WLAN
+    /// default used by the `ims-call`/`ims-register` diagnostics.
+    pub(crate) access_network_info: Option<&'a str>,
 }
 
 /// The IMS Communication Service Identifier for MMTel voice (TS 24.173 §5.2).
@@ -760,8 +770,12 @@ pub(crate) fn build_invite(p: &InviteParts) -> String {
     // shape, same as "3GPP-WLAN"). See `docs/plans/jio-vowifi-outbound-480.md`'s
     // "RESOLVED" section.
     msg.push_str(&sec_agree_headers(p.security_verify));
+    // The access type must describe the access actually in use: an INVITE
+    // sent over LTE must say E-UTRAN, not the WLAN token the VoWiFi path
+    // uses. China Unicom rejects the mismatch on an LTE bearer with 403.
+    let access_network_info = p.access_network_info.unwrap_or("IEEE-802.11");
     msg.push_str(&format!(
-        "P-Access-Network-Info: IEEE-802.11\r\n\
+        "P-Access-Network-Info: {access_network_info}\r\n\
          User-Agent: motorola_XT2241-1_Android15_V1SQS35H.58-10-8-9\r\n\
          Content-Type: application/sdp\r\n\
          Content-Length: {body_len}\r\n\r\n\
@@ -1036,6 +1050,7 @@ mod tests {
             body: "v=0\r\n",
             originating_headers: Default::default(),
             security_verify: None,
+            access_network_info: None,
         });
         assert!(msg.starts_with("INVITE sip:+919000000000@realm SIP/2.0\r\n"));
         assert!(msg.contains("Content-Length: 5\r\n"));
@@ -1078,6 +1093,7 @@ mod tests {
             body: "v=0\r\n",
             originating_headers: Default::default(),
             security_verify: None,
+            access_network_info: None,
         }
     }
 
@@ -1127,6 +1143,7 @@ mod tests {
         let msg = build_invite(&InviteParts {
             originating_headers: all,
             security_verify: None,
+            access_network_info: None,
             ..invite_parts(addr)
         });
 
@@ -1160,6 +1177,7 @@ mod tests {
         let msg = build_invite(&InviteParts {
             originating_headers: only_icsi,
             security_verify: None,
+            access_network_info: None,
             ..invite_parts(addr)
         });
         assert!(msg.contains("Accept-Contact: *;+g.3gpp.icsi-ref="), "{msg}");
@@ -1189,6 +1207,7 @@ mod tests {
             body: "",
             originating_headers: Default::default(),
             security_verify: None,
+            access_network_info: None,
         });
         assert!(msg.contains("Via: SIP/2.0/TCP 1.2.3.4:48584;branch=b;rport\r\n"));
         assert!(msg.contains("Contact: <sip:u@1.2.3.4:48586;transport=TCP>\r\n"));
@@ -1213,6 +1232,7 @@ mod tests {
             body: "",
             originating_headers: Default::default(),
             security_verify: None,
+            access_network_info: None,
         });
         let a_pos = msg.find("Route: <sip:a>").unwrap();
         let b_pos = msg.find("Route: <sip:b>").unwrap();
@@ -1240,6 +1260,7 @@ mod tests {
                 cseq: 2,
                 branch: "b",
                 security_verify: None,
+            access_network_info: None,
             });
             assert!(msg.starts_with(&format!("{line}\r\n")), "{msg}");
         }
@@ -1260,6 +1281,7 @@ mod tests {
             cseq: 2,
             branch: "b",
             security_verify: None,
+            access_network_info: None,
         });
         assert!(msg.starts_with("BYE sip:x@realm SIP/2.0\r\n"));
         assert!(msg.contains("To: <sip:x@realm>;tag=abc123\r\n"));
@@ -1287,6 +1309,7 @@ mod tests {
             body: "",
             originating_headers: Default::default(),
             security_verify: None,
+            access_network_info: None,
         });
         assert!(invite.contains("branch=z9hG4bKinvitebranch"));
         assert!(invite.contains("CSeq: 7 INVITE"));
@@ -1303,6 +1326,7 @@ mod tests {
             cseq: 7,
             branch: "z9hG4bKinvitebranch",
             security_verify: None,
+            access_network_info: None,
         });
         assert!(cancel.starts_with("CANCEL sip:+919000000000@realm SIP/2.0\r\n"));
         assert!(cancel.contains("branch=z9hG4bKinvitebranch"));
@@ -1326,6 +1350,7 @@ mod tests {
             cseq: 1,
             branch: "b",
             security_verify: None,
+            access_network_info: None,
         });
         assert!(cancel.contains("To: <sip:x@realm>\r\n"));
         assert!(!cancel.contains("To: <sip:x@realm>;tag"));

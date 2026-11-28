@@ -371,6 +371,10 @@ pub(super) fn begin_origination(
         body: &offer,
         originating_headers: setup.originating_headers,
         security_verify: session.security_verify(),
+        // The production bridge's own outbound path currently advertises the
+        // historical WLAN token; the VoLTE call diagnostics carry the real
+        // access type through `CallConfig::register.access_network_info`.
+        access_network_info: None,
     });
 
     tracing::info!(call_id, destination, "outbound: sending INVITE to carrier");

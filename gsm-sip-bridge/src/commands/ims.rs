@@ -65,6 +65,8 @@ pub(crate) fn handle_ims_call_command(args: &crate::cli::ImsCallArgs) -> ExitCod
         // Historical ordering, so the VoWiFi diagnostic's offer is unchanged
         // (FR-020). Carriers on that path require wideband anyway.
         codec_offer: crate::ims::sdp::CodecOffer::legacy(amr_safe::is_available()),
+        // The VoWiFi diagnostic keeps the historical minimal header set.
+        originating_headers: crate::config::OriginatingHeaders::default(),
     };
 
     match run_call(&cfg) {

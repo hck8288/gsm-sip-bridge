@@ -366,6 +366,14 @@ pub(crate) fn handle_volte_call_command(args: &crate::cli::VolteCallArgs) -> Exi
         // Wideband first. Offering narrowband first is what made the first
         // live call negotiate PCMU and rendered its quality result meaningless.
         codec_offer: crate::ims::sdp::CodecOffer::preferring_wideband(amr_safe::is_available()),
+        // A real VoLTE UE declares MMTel voice and its own public identity on
+        // the INVITE; without them China Unicom's S-CSCF answers 403.
+        originating_headers: crate::config::OriginatingHeaders {
+            icsi: true,
+            preferred_identity: true,
+            supported: false,
+            allow: true,
+        },
     };
 
     println!(
