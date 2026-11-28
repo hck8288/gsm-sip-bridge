@@ -198,7 +198,7 @@ fn restore_cid_action(prior_cid: Option<u8>, ims_cid: u8) -> RestoreCid {
 pub fn attach(settings: &VolteSettings) -> BridgeResult<AttachReport> {
     let mut at = AtCommander::open(Path::new(&settings.modem_port))?;
 
-    let prior_cid = pdn::bound_context(&mut at)?;
+    let prior_cid = pdn::bound_context_lenient(&mut at);
     if let Some(warning) = displacement_warning(prior_cid, settings.cid) {
         tracing::warn!("{warning}");
     }
@@ -233,64 +233,90 @@ pub fn attach(settings: &VolteSettings) -> BridgeResult<AttachReport> {
     let mut routed_v6 = false;
     let mut routed_v4 = false;
     if !settings.iface.is_empty() {
-        if let Some(assigned) = brought_up.pdn.ipv6 {
-            // FR-024. Without this the PDN is bound but unusable — the
-            // carrier's router advertisements never reach us.
-            // The modem's data path needs a moment after QNETDEVCTL before the
-            // host interface has carrier. Configuring first would leave the
-            // link-local stuck tentative, since DAD cannot run without it.
-            if !netcfg::wait_for_carrier(&settings.iface, std::time::Duration::from_secs(10)) {
+        if brought_up.ecm {
+            // The modem's ECM auto-dial already brought the interface up with
+            // the IMS PDN: IPv6 by SLAAC, IPv4 by its own DHCP server. Adding
+            // the address ourselves or soliciting an RA would fight it, so
+            // verify routability instead (waiting briefly while the link
+            // settles after a modem reset).
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                routed_v6 = netcfg::has_default_route(&settings.iface).unwrap_or(false);
+                routed_v4 = netcfg::has_default_route_v4(&settings.iface).unwrap_or(false);
+                if routed_v6 || routed_v4 || std::time::Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            global_addresses = netcfg::global_addresses(&settings.iface).unwrap_or_default();
+            if !routed_v6 && !routed_v4 {
                 tracing::warn!(
                     iface = %settings.iface,
-                    "no carrier before configuring; the modem may not have finished binding"
+                    "ECM interface has no default route; the IMS PDN is attached \
+                     but cannot carry traffic"
                 );
             }
-            netcfg::configure(&settings.iface, assigned)?;
-            // `configure` toggles the link, so wait for carrier again before
-            // expecting duplicate address detection to make progress.
-            netcfg::wait_for_carrier(&settings.iface, std::time::Duration::from_secs(10));
-            // The kernel sends no Router Solicitation while the link-local is
-            // tentative, so soliciting before DAD finishes is simply ignored.
-            if !netcfg::wait_for_link_local(&settings.iface, std::time::Duration::from_secs(8))? {
+        } else {
+            if let Some(assigned) = brought_up.pdn.ipv6 {
+                // FR-024. Without this the PDN is bound but unusable — the
+                // carrier's router advertisements never reach us.
+                // The modem's data path needs a moment after QNETDEVCTL before the
+                // host interface has carrier. Configuring first would leave the
+                // link-local stuck tentative, since DAD cannot run without it.
+                if !netcfg::wait_for_carrier(&settings.iface, std::time::Duration::from_secs(10)) {
+                    tracing::warn!(
+                        iface = %settings.iface,
+                        "no carrier before configuring; the modem may not have finished binding"
+                    );
+                }
+                netcfg::configure(&settings.iface, assigned)?;
+                // `configure` toggles the link, so wait for carrier again before
+                // expecting duplicate address detection to make progress.
+                netcfg::wait_for_carrier(&settings.iface, std::time::Duration::from_secs(10));
+                // The kernel sends no Router Solicitation while the link-local is
+                // tentative, so soliciting before DAD finishes is simply ignored.
+                if !netcfg::wait_for_link_local(&settings.iface, std::time::Duration::from_secs(8))?
+                {
+                    tracing::warn!(
+                        iface = %settings.iface,
+                        "the link-local address did not complete duplicate address detection"
+                    );
+                }
+                netcfg::solicit_router(&settings.iface)?;
+                // The default route, not the address, is what proves the RA was
+                // accepted — we installed the address ourselves.
+                routed_v6 =
+                    netcfg::wait_for_router(&settings.iface, std::time::Duration::from_secs(15))?;
+                global_addresses = netcfg::global_addresses(&settings.iface)?;
+                if !routed_v6 {
+                    tracing::warn!(
+                        iface = %settings.iface,
+                        "the interface is configured but no default route appeared; \
+                         the carrier's router advertisement was not accepted, so the \
+                         PDN is attached but cannot carry traffic"
+                    );
+                }
+            }
+            if brought_up.pdn.ipv4.is_some() {
+                // Confirmed on Jio (2026-09-16): the PDN can come up IPv4-only,
+                // or dual-stack with an IPv4 P-CSCF — either way the ECM/RNDIS
+                // adapter hands out its IPv4 address over its own DHCP relay
+                // rather than through a static AT+CGPADDR read, independently of
+                // whatever the IPv6 branch above did — see `netcfg::dhcp_configure`,
+                // which also brings the link up itself.
+                routed_v4 = netcfg::dhcp_configure(&settings.iface)?;
+                if !routed_v4 {
+                    tracing::warn!(
+                        iface = %settings.iface,
+                        "DHCP did not yield a default route; the PDN is attached but cannot carry traffic"
+                    );
+                }
+            }
+            if brought_up.pdn.ipv4.is_none() && brought_up.pdn.ipv6.is_none() {
                 tracing::warn!(
-                    iface = %settings.iface,
-                    "the link-local address did not complete duplicate address detection"
-                );
-            }
-            netcfg::solicit_router(&settings.iface)?;
-            // The default route, not the address, is what proves the RA was
-            // accepted — we installed the address ourselves.
-            routed_v6 =
-                netcfg::wait_for_router(&settings.iface, std::time::Duration::from_secs(15))?;
-            global_addresses = netcfg::global_addresses(&settings.iface)?;
-            if !routed_v6 {
-                tracing::warn!(
-                    iface = %settings.iface,
-                    "the interface is configured but no default route appeared; \
-                     the carrier's router advertisement was not accepted, so the \
-                     PDN is attached but cannot carry traffic"
-                );
-            }
-        }
-        if brought_up.pdn.ipv4.is_some() {
-            // Confirmed on Jio (2026-09-16): the PDN can come up IPv4-only,
-            // or dual-stack with an IPv4 P-CSCF — either way the ECM/RNDIS
-            // adapter hands out its IPv4 address over its own DHCP relay
-            // rather than through a static AT+CGPADDR read, independently of
-            // whatever the IPv6 branch above did — see `netcfg::dhcp_configure`,
-            // which also brings the link up itself.
-            routed_v4 = netcfg::dhcp_configure(&settings.iface)?;
-            if !routed_v4 {
-                tracing::warn!(
-                    iface = %settings.iface,
-                    "DHCP did not yield a default route; the PDN is attached but cannot carry traffic"
-                );
-            }
-        }
-        if brought_up.pdn.ipv4.is_none() && brought_up.pdn.ipv6.is_none() {
-            tracing::warn!(
                 "the PDN has no address of either family; skipping host interface configuration"
             );
+            }
         }
     }
     let routed = routed_v6 || routed_v4;
@@ -318,6 +344,21 @@ pub fn attach(settings: &VolteSettings) -> BridgeResult<AttachReport> {
 /// actually needs the port, so that failure is what gets propagated.
 pub fn detach(settings: &VolteSettings, restore_cid: Option<u8>) -> BridgeResult<()> {
     let mut at_result = AtCommander::open(Path::new(&settings.modem_port));
+
+    // On a modem without QNETDEVCTL (an EC20 in ECM mode) the IMS PDN *is* the
+    // modem's ECM auto-dial: deactivating or detaching it would tear down the
+    // host data path the bridge itself runs on. The modem owns its lifecycle,
+    // so leave it attached and only drop our metric.
+    if let Ok(at) = at_result.as_mut() {
+        if pdn::is_ecm(at) {
+            crate::metrics::VOLTE_PDN_UP.set(0.0);
+            tracing::info!(
+                cid = settings.cid,
+                "ECM mode: leaving the modem's IMS PDN attached"
+            );
+            return Ok(());
+        }
+    }
 
     if !settings.iface.is_empty() {
         // Only flush IPv4 if *this* PDN actually had an IPv4 address — the
@@ -380,7 +421,7 @@ pub fn status(settings: &VolteSettings) -> BridgeResult<Option<AttachReport>> {
     let Some(pdn) = pdn::read_pdn(&mut at, settings.cid, &settings.apn)? else {
         return Ok(None);
     };
-    let bound = pdn::bound_context(&mut at)?;
+    let bound = pdn::bound_context_lenient(&mut at);
     let (global_addresses, routed) = if settings.iface.is_empty() {
         (Vec::new(), false)
     } else {

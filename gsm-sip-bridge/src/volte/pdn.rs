@@ -243,6 +243,24 @@ pub fn bound_context(at: &mut AtCommander) -> BridgeResult<Option<u8>> {
     Ok(parse_qnetdevctl(&lines))
 }
 
+/// Like [`bound_context`], but a modem that does not implement
+/// `AT+QNETDEVCTL` (the EC20 family in ECM mode) reads as "nothing bound"
+/// instead of failing the whole attach. Such a modem auto-binds its IMS PDN
+/// to the ECM host interface itself, so there is nothing to track or restore.
+pub fn bound_context_lenient(at: &mut AtCommander) -> Option<u8> {
+    match at.send_command("AT+QNETDEVCTL?") {
+        Ok(AtResponse::Ok(lines)) => parse_qnetdevctl(&lines),
+        _ => None,
+    }
+}
+
+/// True when the modem rejects `AT+QNETDEVCTL` entirely (an EC20 in ECM
+/// mode): its IMS PDN is the modem's own ECM auto-dial, with no host binding
+/// to manage. Best-effort — a port that will not answer reads as not-ECM.
+pub fn is_ecm(at: &mut AtCommander) -> bool {
+    bound_context(at).is_err()
+}
+
 /// True when the given context is already active.
 pub fn is_active(at: &mut AtCommander, cid: u8) -> BridgeResult<bool> {
     let lines = expect_ok(at.send_command("AT+CGACT?")?, "AT+CGACT?")?;
@@ -358,6 +376,11 @@ pub struct PdnBringUp {
     /// The context the host data path was bound to beforehand, if any — what
     /// teardown restores (FR-005), and what FR-006 warns about.
     pub displaced_cid: Option<u8>,
+    /// True when the modem does not implement `AT+QNETDEVCTL` and the IMS PDN
+    /// is carried by its own ECM auto-dial instead (EC20 in ECM mode). The
+    /// host interface is then already configured by the modem, so the attach
+    /// path verifies routing rather than re-adding the address.
+    pub ecm: bool,
 }
 
 /// Establishes the IMS PDN and binds it to the host data path.
@@ -365,7 +388,8 @@ pub struct PdnBringUp {
 /// Idempotent (FR-004): an already-active, already-bound context is reported
 /// as reused rather than torn down and rebuilt.
 pub fn bring_up(at: &mut AtCommander, cid: u8, apn: &str) -> BridgeResult<PdnBringUp> {
-    let previously_bound = bound_context(at)?;
+    // Lenient: an EC20 in ECM mode returns ERROR to every AT+QNETDEVCTL form.
+    let previously_bound = bound_context_lenient(at);
     let already_active = is_active(at, cid)?;
 
     if !already_active {
@@ -378,17 +402,30 @@ pub fn bring_up(at: &mut AtCommander, cid: u8, apn: &str) -> BridgeResult<PdnBri
 
     let pdn = read_pdn_when_addressed(at, cid, apn, std::time::Duration::from_secs(15))?;
 
+    let mut ecm = false;
     if previously_bound != Some(cid) {
-        expect_ok(
-            at.send_command(&format!("AT+QNETDEVCTL=1,{cid},1"))?,
-            "AT+QNETDEVCTL",
-        )?;
+        match at.send_command(&format!("AT+QNETDEVCTL=1,{cid},1")) {
+            Ok(AtResponse::Ok(_)) => {}
+            other => {
+                // Older modems (EC20 and friends) have no QNETDEVCTL: their
+                // ECM auto-dial already carries the default/IMS PDN on the
+                // host interface, so there is no separate binding to make.
+                // Assume that mode instead of failing the attach.
+                tracing::info!(
+                    response = ?other,
+                    "AT+QNETDEVCTL unsupported; assuming the modem auto-binds \
+                     the IMS PDN to its ECM host interface"
+                );
+                ecm = true;
+            }
+        }
     }
 
     Ok(PdnBringUp {
         pdn,
         reused: already_active && previously_bound == Some(cid),
         displaced_cid: previously_bound.filter(|c| *c != cid),
+        ecm,
     })
 }
 
@@ -452,7 +489,7 @@ pub fn force_packet_domain_detach(at: &mut AtCommander) {
 /// Releases the IMS PDN and restores any previously displaced binding
 /// (FR-005). Safe when nothing is attached.
 pub fn tear_down(at: &mut AtCommander, cid: u8, restore_cid: Option<u8>) -> BridgeResult<()> {
-    if bound_context(at)? == Some(cid) {
+    if bound_context_lenient(at) == Some(cid) {
         match restore_cid {
             Some(prev) => {
                 expect_ok(
