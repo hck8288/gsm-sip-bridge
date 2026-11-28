@@ -166,7 +166,7 @@ pub fn parse_cgpaddr(lines: &[String], cid: u8) -> (Option<Ipv4Addr>, Option<Ipv
         // The addresses live in one quoted field, comma-separated; the
         // quote-aware splitter keeps them together, so split again here.
         for part in f[1..].iter().flat_map(|s| s.split(',')) {
-            let part = part.trim();
+            let part = part.trim().trim_matches('"');
             if part.is_empty() {
                 continue;
             }
@@ -175,6 +175,13 @@ pub fn parse_cgpaddr(lines: &[String], cid: u8) -> (Option<Ipv4Addr>, Option<Ipv
                     v4 = Some(a);
                 }
             } else if let Ok(a) = part.parse::<Ipv6Addr>() {
+                if !a.is_unspecified() {
+                    v6 = Some(a);
+                }
+            } else if let Some(a) = dotted_to_ipv6(part) {
+                // Some Quectel firmware (EC20 in ECM mode) reports IPv6 in the
+                // 3GPP dotted-byte form ("36.8.133.86...") in +CGPADDR too,
+                // not as a colon-hex IPv6 literal.
                 if !a.is_unspecified() {
                     v6 = Some(a);
                 }
