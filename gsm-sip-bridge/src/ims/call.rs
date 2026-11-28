@@ -232,6 +232,13 @@ pub fn run_call(cfg: &CallConfig) -> BridgeResult<CallOutcome> {
     let invite_cseq = session.cseq;
     let via_transport = if session.use_tcp { "TCP" } else { "UDP" };
     let branch = format!("z9hG4bK{}", random_hex(6));
+    // TS 24.229 requires an originating request to use a **registered public
+    // user identity**. The IMSI-derived identity we REGISTER with is not one
+    // of the IMPUs the network provisions for calls; China Unicom answers an
+    // INVITE from it with 403 Forbidden. Prefer the first `sip:` entry of the
+    // registrar's `P-Associated-URI` (the real MSISDN IMPU), falling back to
+    // the registration identity exactly as `origination_identity` documents.
+    let public_uri = session.origination_identity();
 
     let invite = build_invite(&InviteParts {
         request_uri: &callee_uri,
@@ -239,7 +246,7 @@ pub fn run_call(cfg: &CallConfig) -> BridgeResult<CallOutcome> {
         via_transport,
         local_addr: session.local_addr,
         contact_addr: session.contact_addr,
-        public_uri: &session.public_uri,
+        public_uri: &public_uri,
         callee_uri: &callee_uri,
         call_id: &call_id,
         from_tag: &from_tag,
@@ -270,7 +277,7 @@ pub fn run_call(cfg: &CallConfig) -> BridgeResult<CallOutcome> {
             route_headers: &route_headers,
             via_transport,
             local_addr: session.local_addr,
-            public_uri: &session.public_uri,
+            public_uri: &public_uri,
             to_header: resp.header("To").unwrap_or(&callee_uri),
             call_id: &call_id,
             from_tag: &from_tag,
@@ -299,7 +306,7 @@ pub fn run_call(cfg: &CallConfig) -> BridgeResult<CallOutcome> {
         route_headers: &route_headers,
         via_transport,
         local_addr: session.local_addr,
-        public_uri: &session.public_uri,
+        public_uri: &public_uri,
         to_header: &to_header,
         call_id: &call_id,
         from_tag: &from_tag,
@@ -317,7 +324,7 @@ pub fn run_call(cfg: &CallConfig) -> BridgeResult<CallOutcome> {
         route_headers: &route_headers,
         via_transport,
         local_addr: session.local_addr,
-        public_uri: &session.public_uri,
+        public_uri: &public_uri,
         to_header: &to_header,
         call_id: &call_id,
         from_tag: &from_tag,
