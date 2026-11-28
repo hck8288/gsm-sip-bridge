@@ -226,8 +226,11 @@ pub(crate) fn run(
         control_addr,
         status_port: line.status_port,
         // An inbound call is a real conversation; the whole point of this path
-        // is that it sounds better than the modem-internal one.
-        wideband: true,
+        // is that it sounds better than the modem-internal one. Follow the
+        // shared `[vowifi] wideband` knob so the phone-side and carrier-side
+        // veth endpoints always negotiate the same clock rate (a mismatch
+        // leaves the transcoding relay unable to bridge them).
+        wideband: app_config.vowifi.wideband,
         // `[volte].respond_on_client`. This path installs its own Gm SAs just
         // like the ePDG one, so Jio's refusal of `port_us` responses applies.
         respond_on_client: app_config.volte.respond_on_client,
