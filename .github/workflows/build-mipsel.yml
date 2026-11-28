@@ -81,7 +81,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.CROSS }}
-          key: musl-cross-mips-1.2.4-v1
+          key: musl-cross-mips-soft-1.2.4-v1
 
       - name: Build mips-linux-musl toolchain (musl-cross-make)
         if: steps.tc-cache.outputs.cache-hit != 'true'
@@ -89,7 +89,7 @@ jobs:
           set -eux
           git clone --depth=1 https://github.com/richfelker/musl-cross-make /tmp/mcm
           cd /tmp/mcm
-          printf 'TARGET = mips-linux-musl\nOUTPUT = %s\nMUSL_VER = 1.2.4\n' "$CROSS" > config.mak
+          printf 'TARGET = mips-linux-musl\nOUTPUT = %s\nMUSL_VER = 1.2.4\nGCC_CONFIG = --with-float=soft\n' "$CROSS" > config.mak
           make -j"$(nproc)" install
           "$CROSS/bin/mips-linux-musl-gcc" --version
 
@@ -98,7 +98,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ env.CROSS }}
-          key: musl-cross-mips-1.2.4-v1
+          key: musl-cross-mips-soft-1.2.4-v1
 
       - name: Configure cross environment
         run: |
@@ -121,7 +121,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.PREFIX }}
-          key: mips-musl-static-deps-pjsip${{ env.PJSIP_VERSION }}-v1
+          key: mips-musl-static-deps-pjsip${{ env.PJSIP_VERSION }}-soft-v1
 
       - name: Build codecs (opencore-amr, vo-amrwbenc, opus)
         if: steps.deps-cache.outputs.cache-hit != 'true'
@@ -229,7 +229,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ env.PREFIX }}
-          key: mips-musl-static-deps-pjsip${{ env.PJSIP_VERSION }}-v1
+          key: mips-musl-static-deps-pjsip${{ env.PJSIP_VERSION }}-soft-v1
 
       - uses: dtolnay/rust-toolchain@nightly
         with:
@@ -321,6 +321,16 @@ jobs:
             -Z build-std=std,panic_abort
           BIN="target/mips-unknown-linux-musl/release/gsm-sip-bridge"
           test -f "$BIN"
+          # AR9330 is a 24Kc: no FPU. A hard-float C dependency makes the
+          # binary trap with SIGILL the moment media touches a float (the
+          # signalling-only paths still work, which is what hid this).
+          "$CROSS/bin/mips-linux-musl-readelf" -A "$BIN" | grep -i "FP ABI" || true
+          FCOUNT=$("$CROSS/bin/mips-linux-musl-objdump" -d "$BIN" | grep -cE "\b(lwc1|swc1|mtc1|mfc1|ldc1|sdc1|add\.s|add\.d|sub\.s|sub\.d|mul\.s|mul\.d|div\.s|div\.d)\b" || true)
+          echo "FPU instruction lines: $FCOUNT"
+          if [ "$FCOUNT" -gt 0 ]; then
+            echo "binary contains FPU instructions but the target CPU has no FPU" >&2
+            exit 1
+          fi
           "$STRIP" "$BIN" || true
           file "$BIN"
           ls -lh "$BIN"
