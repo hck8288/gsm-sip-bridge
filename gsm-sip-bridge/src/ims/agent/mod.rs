@@ -3093,10 +3093,14 @@ impl LoopState {
                 // Re-state the cached answer (media unchanged) and echo the
                 // offered `Session-Expires` so the timer keeps running.
                 if req.body_bytes.is_empty() {
-                    let cached = call
+                    // An inbound call has the 200 OK it answered cached; an
+                    // outbound call does not (there was no inbound INVITE to
+                    // answer), so a refresh on that leg is answered with no
+                    // SDP — legal for a no-body session refresh.
+                    let answer_sdp = call
                         .answered_invite
                         .as_ref()
-                        .expect("an active call always carries its cached answer");
+                        .map(|cached| cached.answer_sdp.as_str());
                     let mut headers =
                         inbound::uas_answer_headers(&p.reg_cfg.access_network_info).to_vec();
                     if let Some(session_expires) = req.header("Session-Expires") {
@@ -3108,8 +3112,8 @@ impl LoopState {
                         "OK",
                         req,
                         Some(&call.to_tag),
-                        Some(&cached.contact),
-                        Some(&cached.answer_sdp),
+                        None,
+                        answer_sdp,
                         &headers,
                     ));
                     return;

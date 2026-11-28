@@ -235,7 +235,11 @@ fn run_inner(service: ServiceConfig, app_config: &AppConfig) -> BridgeResult<()>
                         if let Err(e) = crate::vowifi::run_telephony_side(
                             app_config,
                             SIP_LOCAL_PORT,
-                            true,
+                            // Match the carrier leg's clock rate: a conference
+                            // pinned at 16 kHz while every leg is 8 kHz PCMU
+                            // makes PJMEDIA resample twice, and on this MIPS
+                            // target that resampler audibly distorts speech.
+                            app_config.vowifi.wideband,
                             telephony_lines.clone(),
                             "volte-bridge",
                             crate::store::Transport::Volte,
