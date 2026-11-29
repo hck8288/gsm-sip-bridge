@@ -26,18 +26,27 @@
 //! Container *health* checking lives in [`crate::commands::healthcheck`],
 //! which is what `HEALTHCHECK` invokes.
 
+#[cfg(not(feature = "voice-only"))]
 pub mod daemon_supervisor;
+#[cfg(not(feature = "voice-only"))]
 pub mod engines;
+#[cfg(not(feature = "voice-only"))]
 pub mod epdg_iface;
+#[cfg(not(feature = "voice-only"))]
 pub mod line_supervisor;
+#[cfg(not(feature = "voice-only"))]
 pub mod orchestrate;
 #[cfg(not(feature = "voice-only"))]
 pub mod orchestrate_prime;
 #[cfg(not(feature = "voice-only"))]
 pub mod orchestrate_volte;
+#[cfg(not(feature = "voice-only"))]
 pub mod render;
 pub mod runner;
+#[cfg(not(feature = "voice-only"))]
 pub mod shutdown;
 pub mod sim_recovery;
+#[cfg(not(feature = "voice-only"))]
 pub mod underlay;
+#[cfg(not(feature = "voice-only"))]
 pub mod vpcd;
