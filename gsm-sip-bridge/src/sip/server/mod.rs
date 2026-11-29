@@ -347,7 +347,18 @@ fn handle_datagram(
                 from = request.header("From").unwrap_or_default(),
                 "sip_server: received MESSAGE"
             );
-            match state.bindings.find_by_source(peer, now) {
+            let exact = state.bindings.find_by_source(peer, now);
+            let authenticated = exact.or_else(|| {
+                let from_user = request
+                    .header("From")
+                    .and_then(|from| uri_user(from))
+                    .unwrap_or_default();
+                state
+                    .bindings
+                    .find_live_by_ip(peer.ip(), now)
+                    .filter(|binding| binding.aor == from_user)
+            });
+            match authenticated {
                 Some(_) => handle_phone_message(&request, state),
                 None => {
                     tracing::warn!(peer = %peer, "sip_server: MESSAGE from an unregistered source");
@@ -651,6 +662,7 @@ fn handle_register(
         expires_at: now + Duration::from_secs(u64::from(granted)),
         user_agent: request.header("User-Agent").map(str::to_string),
     });
+    crate::sms::notify::flush_pending();
 
     crate::metrics::SIP_SERVER_REGISTRATIONS_TOTAL
         .with_label_values(&["accepted"])

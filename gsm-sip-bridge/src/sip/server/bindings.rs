@@ -111,6 +111,19 @@ impl BindingStore {
         self.lock().values().find(|b| b.call_id == call_id).cloned()
     }
 
+    /// Any live binding whose source IP equals `ip`, regardless of port.
+    ///
+    /// Linphone opens a fresh UDP socket for MESSAGE (and sometimes for
+    /// INVITE), so its source port differs from the REGISTER that proved the
+    /// password. Same host + matching From account is the LAN-equivalent
+    /// proof; the registrar's own account check still runs in the caller.
+    pub fn find_live_by_ip(&self, ip: std::net::IpAddr, now: Instant) -> Option<Binding> {
+        self.lock()
+            .values()
+            .find(|b| b.source.ip().to_canonical() == ip.to_canonical() && b.is_live(now))
+            .cloned()
+    }
+
     /// The live binding whose REGISTER came from `addr`, if any.
     ///
     /// Used to recognise an INVITE as coming from an already-authenticated

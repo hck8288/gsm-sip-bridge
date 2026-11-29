@@ -41,7 +41,56 @@ pub fn deliver_global(sender: &str, body: &str) -> Result<(), String> {
     let target = DELIVERY_TARGET
         .get()
         .ok_or_else(|| "no registrar installed").map_err(|e| e.to_string())?;
-    deliver(&target.bindings, &target.ring_aor, sender, body)
+    match deliver(&target.bindings, &target.ring_aor, sender, body) {
+        Ok(()) => Ok(()),
+        Err(error) if error.starts_with("no live registration") => {
+            // The phone is between REGISTER refreshes (Linphone can be a
+            // couple of seconds late after a bridge restart). Keep the text
+            // and push it the moment a registration lands.
+            queue_pending(sender, body);
+            Err(error)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+static PENDING: OnceLock<std::sync::Mutex<std::collections::VecDeque<(String, String)>>> =
+    OnceLock::new();
+
+fn pending() -> &'static std::sync::Mutex<std::collections::VecDeque<(String, String)>> {
+    PENDING.get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::new()))
+}
+
+fn queue_pending(sender: &str, body: &str) {
+    let mut queue = pending().lock().unwrap_or_else(|e| e.into_inner());
+    if queue.len() >= 50 {
+        queue.pop_front();
+    }
+    queue.push_back((sender.to_string(), body.to_string()));
+}
+
+/// Called after a successful REGISTER: deliver texts that arrived while the
+/// phone was not registered.
+pub fn flush_pending() {
+    let Some(target) = DELIVERY_TARGET.get() else {
+        return;
+    };
+    loop {
+        let item = {
+            let mut queue = pending().lock().unwrap_or_else(|e| e.into_inner());
+            queue.pop_front()
+        };
+        let Some((sender, body)) = item else {
+            break;
+        };
+        if let Err(e) = deliver(&target.bindings, &target.ring_aor, &sender, &body) {
+            tracing::warn!(error = %e, "could not flush a queued inbound SMS");
+            let mut queue = pending().lock().unwrap_or_else(|e| e.into_inner());
+            queue.push_front((sender, body));
+            break;
+        }
+        tracing::info!(sender = %sender, "flushed a queued inbound SMS after registration");
+    }
 }
 
 /// Sends `body` from `sender` to the live registration for `ring_aor`.
