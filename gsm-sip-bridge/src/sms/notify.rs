@@ -134,11 +134,20 @@ pub fn deliver(
         .connect(binding.source)
         .map_err(|e| format!("connect {}: {e}", binding.source))?;
     let local = socket.local_addr().map_err(|e| format!("local_addr: {e}"))?;
+    // The From domain must be an address the phone can reach back to. Using
+    // the registrar realm ("gsm-sip-bridge") put the chat's peer on a name the
+    // handset cannot resolve, so replying from that conversation failed; the
+    // local address we are sending from is the same host:port the phone sends
+    // its own MESSAGEs to.
+    let local_domain = match local.ip() {
+        std::net::IpAddr::V4(ip) => ip.to_string(),
+        std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+    };
     let request = format!(
         "MESSAGE {to} SIP/2.0\r\n\
          Via: SIP/2.0/UDP {local};branch=z9hG4bK{branch}\r\n\
          Max-Forwards: 70\r\n\
-         From: <sip:{from_user}@gsm-sip-bridge>;tag={tag}\r\n\
+         From: <sip:{from_user}@{local_domain}>;tag={tag}\r\n\
          P-Asserted-Identity: <tel:{from_user}>\r\n\
          To: <{to}>\r\n\
          Call-ID: {call_id}@gsm-sip-bridge\r\n\
@@ -150,6 +159,7 @@ pub fn deliver(
          {body}",
         to = binding.contact_uri,
         local = local,
+        local_domain = local_domain,
         len = body.len(),
     );
     socket
