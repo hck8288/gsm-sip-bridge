@@ -356,7 +356,16 @@ fn run_inner(
         app_config.metrics.signal_poll_interval_seconds,
         Arc::clone(&signal_slot),
     );
-    let modem_lock = if wants_modem_sms_reader(config.pcsc_reader) {
+    // When ModemManager owns the modem's AT port (at_port = "mmcli"), its
+    // SMS storage scan is the manager's job (SimAdmin reads it over D-Bus).
+    // The bridge's own sweep would fight the bridge's IMS AT worker for
+    // ttyUSB3 and only log timeouts.
+    let mm_owns_modem_at = app_config
+        .sms
+        .at_port
+        .eq_ignore_ascii_case("mmcli")
+        || app_config.sms.at_port.starts_with("mmcli:");
+    let modem_lock = if wants_modem_sms_reader(config.pcsc_reader) && !mm_owns_modem_at {
         let lock = Arc::new(crate::modules::modem_lock::ModemLock::new());
         let modem_port = PathBuf::from(&config.modem_port);
         let sweep_lock = lock.clone();
