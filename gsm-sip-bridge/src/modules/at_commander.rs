@@ -2,16 +2,53 @@ use crate::error::{BridgeError, BridgeResult};
 // Re-exported so callers name the budget through the transport they already
 // use, rather than reaching into the worker module directly.
 pub use crate::modules::at_worker::ResponseBudget;
+use std::collections::HashMap;
 use std::fmt;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// `pub(crate)` so `ims::agent::watchdog`'s budget-derivation test can recompute
 /// the renewal worst case from the real constants rather than a copy of them.
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// One AT-port worker per physical port, shared by every `AtCommander` in
+/// this process.
+///
+/// `serialport` opens exclusively (TIOCEXCL + flock), so two independent
+/// `AtCommander::open` calls on the same path always fail for the second
+/// one — even in the same process. The VoLTE diagnostic path runs its carrier
+/// half and IMS half as threads of one process and both open the same modem
+/// port, so whichever lost the race kept retrying forever
+/// (`Unable to acquire exclusive lock`). Sharing the worker serialises their
+/// commands through one channel instead, exactly as the worker already
+/// serialised one handle's commands.
+static SHARED_WORKERS: OnceLock<Mutex<HashMap<PathBuf, std::sync::mpsc::Sender<crate::modules::at_worker::Request>>>> =
+    OnceLock::new();
+
+fn shared_workers(
+) -> &'static Mutex<HashMap<PathBuf, std::sync::mpsc::Sender<crate::modules::at_worker::Request>>> {
+    SHARED_WORKERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_shared_worker(
+    path: &Path,
+    tx: std::sync::mpsc::Sender<crate::modules::at_worker::Request>,
+) {
+    shared_workers()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(path.to_path_buf(), tx);
+}
+
+fn forget_shared_worker(path: &Path) {
+    shared_workers()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(path);
+}
 
 /// The most recent AT command this process issued, and when.
 ///
@@ -238,6 +275,24 @@ impl AtCommander {
     /// port is free again" is not something a surviving process can assume
     /// after a timeout. `AtCommander::ensure_usable` is what tries to find out.
     pub fn open_with_timeout(path: &Path, timeout: Duration) -> BridgeResult<Self> {
+        // Reuse the worker if one already owns this port: this is what lets
+        // the carrier and IMS halves of the diagnostic VoLTE path coexist.
+        if let Some(tx) = shared_workers()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(path)
+            .cloned()
+        {
+            return Ok(Self {
+                transport: Transport::Worker {
+                    tx: Some(tx),
+                    timeout,
+                    state: ChannelState::Healthy,
+                },
+                path: Some(path.to_path_buf()),
+            });
+        }
+
         let (tx, worker_rx) = std::sync::mpsc::channel();
         let session = Self::open_session(path, timeout)?;
         std::thread::Builder::new()
@@ -251,6 +306,7 @@ impl AtCommander {
             .map_err(|e| {
                 BridgeError::Discovery(format!("could not start the AT port worker: {e}"))
             })?;
+        register_shared_worker(path, tx.clone());
         Ok(Self {
             transport: Transport::Worker {
                 tx: Some(tx),
@@ -515,7 +571,9 @@ impl AtCommander {
             return false;
         };
         let timeout = *timeout;
-        // Release our end of the channel and let the old worker unwind.
+        // Release our end (and the registry's) of the channel and let the old
+        // worker unwind, so the new session can acquire the port.
+        forget_shared_worker(&path);
         drop(tx.take());
 
         // The old worker has to be scheduled, notice the closed channel, and
@@ -558,6 +616,7 @@ impl AtCommander {
             path = %path.display(),
             "reopened the modem port after an abandoned AT operation; the previous worker              had released it"
         );
+        register_shared_worker(&path, new_tx.clone());
         self.transport = Transport::Worker {
             tx: Some(new_tx),
             timeout,
