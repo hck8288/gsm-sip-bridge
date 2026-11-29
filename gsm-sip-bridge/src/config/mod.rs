@@ -277,6 +277,8 @@ pub struct SipServerConfig {
     pub listen_addr: String,
     pub listen_port: u16,
     pub realm: String,
+    /// Explicit host for `From` identities when `listen_addr` is a wildcard.
+    pub identity_host: Option<String>,
     /// The single account inbound calls ring. Others may register but are
     /// never called — the bridge places one call at a time and does not fork.
     pub ring_aor: String,
@@ -342,6 +344,11 @@ impl SipServerConfig {
     /// Not simply `listen_addr`: see [`identity_uri`]'s doc comment for why a
     /// wildcard address falls back to the realm.
     fn identity_host(&self) -> &str {
+        if let Some(host) = self.identity_host.as_deref() {
+            if !host.trim().is_empty() {
+                return host.trim();
+            }
+        }
         match self.listen_addr.parse::<std::net::IpAddr>() {
             Ok(ip) if ip.is_unspecified() => self.realm.as_str(),
             _ => self.listen_addr.as_str(),

@@ -1118,6 +1118,7 @@ fn build_sip_server(raw: RawSipServer) -> BridgeResult<SipServerConfig> {
         listen_addr: raw.listen_addr,
         listen_port: raw.listen_port,
         realm: raw.realm,
+        identity_host: raw.identity_host,
         ring_aor: raw.ring_aor,
         min_expires: raw.min_expires,
         max_expires: raw.max_expires,

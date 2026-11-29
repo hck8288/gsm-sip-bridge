@@ -665,6 +665,11 @@ section! {
         pub listen_addr: String,
         pub listen_port: u16,
         pub realm: String,
+        /// Host to put in the `From` of calls/SMS ringing the handset, when
+        /// `listen_addr` is a wildcard. Set to the LAN address or a DDNS
+        /// hostname so the handset can call/reply back to it; empty keeps the
+        /// realm (the historical behaviour).
+        pub identity_host: Option<String>,
         /// Which account inbound calls ring. Exactly one; other accounts may
         /// register but are never called.
         pub ring_aor: String,
@@ -684,6 +689,7 @@ impl Default for RawSipServer {
             listen_addr: "0.0.0.0".to_string(),
             listen_port: 5060,
             realm: "gsm-sip-bridge".to_string(),
+            identity_host: None,
             ring_aor: String::new(),
             min_expires: 60,
             max_expires: 3600,
