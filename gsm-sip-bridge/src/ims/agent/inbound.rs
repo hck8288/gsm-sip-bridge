@@ -680,7 +680,8 @@ pub(super) fn handle_invite(
                         chosen.dtmf_payload_type,
                         veth.codec.dtmf_payload_type,
                         rtcp_bundle.clone(),
-                    );
+                    
+                        &call_id);
                 }
             }
 
@@ -1139,7 +1140,8 @@ fn handle_offerless_invite(
             chosen.dtmf_payload_type,
             veth.codec.dtmf_payload_type,
             None,
-        );
+        
+            &call_id);
     }
 
     tracing::info!(

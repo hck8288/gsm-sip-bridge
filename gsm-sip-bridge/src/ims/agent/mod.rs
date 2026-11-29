@@ -2599,6 +2599,7 @@ fn dispatch_loop(
         if st.handle_pbx_hangup(session, inbound, p) {
             continue;
         }
+        st.handle_dtmf(session);
         if st.handle_attachment_loss(session, p) {
             continue;
         }
@@ -2740,6 +2741,26 @@ impl LoopState {
         guard.reg_subscription = self.reg_sub.health(Instant::now(), SystemTime::now());
         guard.reg_subscription_last_failure = self.reg_sub.last_failure().cloned();
         guard.pcscf = self.pool.snapshot(SystemTime::now());
+    }
+
+    /// Sends DTMF digits collected by the passthrough media relay to the
+    /// carrier as in-dialog `INFO`.
+    ///
+    /// The relay only queues them when the carrier's SDP answer carried no
+    /// `telephone-event` payload (China Unicom VoLTE here); when it did, RFC
+    /// 4733 is forwarded by the relay itself and this is a no-op.
+    fn handle_dtmf(&mut self, session: &mut crate::ims::RegisteredSession) {
+        let Some(call) = &mut self.active_call else {
+            return;
+        };
+        let call_id = call.call_id.clone();
+        while let Some(digit) = crate::ims::agent::veth::take_dtmf_digit(&call_id) {
+            let info = call.dialog.build_info_for(&call_id, &digit.to_string());
+            match session.transport_mut().and_then(|t| t.send(&info)) {
+                Ok(()) => tracing::debug!(call_id = %call_id, digit = %digit, "sent DTMF as SIP INFO to the carrier"),
+                Err(e) => tracing::warn!(call_id = %call_id, digit = %digit, error = %e, "could not send DTMF INFO to the carrier"),
+            }
+        }
     }
 
     /// A hangup can start on *either* side. The carrier's arrives as a BYE;

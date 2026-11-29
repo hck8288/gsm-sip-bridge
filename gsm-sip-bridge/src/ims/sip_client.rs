@@ -720,6 +720,60 @@ pub struct ByeRequest<'a> {
     pub security_verify: Option<&'a str>,
 }
 
+/// IP DTMF as a SIP `INFO` (`application/dtmf-relay`, RFC 2976 §2 / TS 24.229).
+///
+/// The carrier in this deployment answers the INVITE without a
+/// `telephone-event` payload, so RFC 4733 cannot be used towards it; IMS
+/// networks that omit telephone-event normally accept DTMF as in-dialog INFO.
+pub struct InfoRequest<'a> {
+    pub request_uri: &'a str,
+    pub route_headers: &'a [String],
+    pub via_transport: &'a str,
+    pub local_addr: SocketAddr,
+    pub from: &'a str,
+    pub to: &'a str,
+    pub call_id: &'a str,
+    pub cseq: u32,
+    pub branch: &'a str,
+    pub security_verify: Option<&'a str>,
+    pub digit: &'a str,
+}
+
+pub fn build_info(req: &InfoRequest) -> String {
+    let via_addr = format_sip_addr(req.local_addr);
+    let body = format!("Signal={}\r\nDuration=160\r\n", req.digit);
+    let mut msg = format!(
+        "INFO {request_uri} SIP/2.0\r\n\
+         Via: SIP/2.0/{transport} {via_addr};branch={branch};rport\r\n\
+         Max-Forwards: 70\r\n",
+        request_uri = req.request_uri,
+        transport = req.via_transport,
+        via_addr = via_addr,
+        branch = req.branch,
+    );
+    for route in req.route_headers {
+        msg.push_str(route);
+        msg.push_str("\r\n");
+    }
+    msg.push_str(&format!(
+        "From: {from}\r\n\
+         To: {to}\r\n\
+         Call-ID: {call_id}\r\n\
+         CSeq: {cseq} INFO\r\n\
+         Content-Type: application/dtmf-relay\r\n\
+         {sec_agree}\
+         Content-Length: {len}\r\n\r\n{body}",
+        from = req.from,
+        to = req.to,
+        call_id = req.call_id,
+        cseq = req.cseq,
+        sec_agree = sec_agree_headers(req.security_verify),
+        len = body.len(),
+        body = body,
+    ));
+    msg
+}
+
 pub fn build_bye(req: &ByeRequest) -> String {
     let via_addr = format_sip_addr(req.local_addr);
     let mut msg = format!(

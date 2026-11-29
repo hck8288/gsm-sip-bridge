@@ -10,9 +10,10 @@
 use crate::error::{BridgeError, BridgeResult};
 use crate::ims::sdp;
 use crate::ims::sip_client::{build_200_ok_invite, random_hex, SipRequest};
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// How long Agent A waits for Agent B's veth-side `INVITE` to arrive after
@@ -129,6 +130,44 @@ fn accept_veth_invite(
     Ok(VethUasResult { rtp_socket, codec })
 }
 
+/// Inbound DTMF digits parsed from the veth leg, per call.
+///
+/// The carrier in this deployment does not negotiate a `telephone-event`
+/// payload, so RFC 4733 cannot reach it. The relay therefore hands each
+/// received digit to the SIP dispatch loop, which sends it to the carrier as
+/// in-dialog `INFO` (`application/dtmf-relay`).
+static DTMF_CHANNELS: OnceLock<Mutex<HashMap<String, mpsc::Receiver<char>>>> = OnceLock::new();
+
+fn dtmf_channels() -> &'static Mutex<HashMap<String, mpsc::Receiver<char>>> {
+    DTMF_CHANNELS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_dtmf_channel(call_id: &str) -> mpsc::Sender<char> {
+    let (tx, rx) = mpsc::channel();
+    dtmf_channels()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(call_id.to_string(), rx);
+    tx
+}
+
+/// Pops one digit the relay saw for `call_id`, if any.
+pub(super) fn take_dtmf_digit(call_id: &str) -> Option<char> {
+    dtmf_channels()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut(call_id)
+        .and_then(|rx| rx.try_recv().ok())
+}
+
+/// Drops the channel when the call ends.
+pub(super) fn forget_dtmf_channel(call_id: &str) {
+    dtmf_channels()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(call_id);
+}
+
 pub(super) fn spawn_relay(
     carrier: UdpSocket,
     veth: UdpSocket,
@@ -137,9 +176,13 @@ pub(super) fn spawn_relay(
     carrier_dtmf_pt: Option<u8>,
     veth_dtmf_pt: Option<u8>,
     rtcp: Option<crate::ims::rtcp::CarrierRtcpBundle>,
+    call_id: &str,
 ) {
     let carrier_rx = meter.carrier_rx_counter();
     let pbx_rx = meter.pbx_rx_counter();
+    // DTMF fallback toward a carrier that did not accept telephone-event.
+    let dtmf_tx = (carrier_dtmf_pt.is_none() && veth_dtmf_pt.is_some())
+        .then(|| register_dtmf_channel(call_id));
     std::thread::spawn(move || {
         relay_rtp(
             carrier,
@@ -150,6 +193,7 @@ pub(super) fn spawn_relay(
             carrier_dtmf_pt,
             veth_dtmf_pt,
             rtcp,
+            dtmf_tx,
         )
     });
 }
@@ -177,6 +221,7 @@ pub fn relay_rtp(
     carrier_dtmf_pt: Option<u8>,
     veth_dtmf_pt: Option<u8>,
     rtcp: Option<crate::ims::rtcp::CarrierRtcpBundle>,
+    dtmf_tx: Option<mpsc::Sender<char>>,
 ) {
     let (carrier2, veth2, stop2) = match (carrier.try_clone(), veth.try_clone()) {
         (Ok(a2), Ok(b2)) => (a2, b2, stop.clone()),
@@ -214,6 +259,7 @@ pub fn relay_rtp(
             veth_dtmf_pt,
             "carrier->veth",
             receiver_role,
+            None,
         )
     });
     let h2 = std::thread::spawn(move || {
@@ -226,6 +272,7 @@ pub fn relay_rtp(
             carrier_dtmf_pt,
             "veth->carrier",
             sender_role,
+            dtmf_tx,
         )
     });
     let _ = h1.join();
@@ -257,6 +304,7 @@ fn forward(
     dst_dtmf_pt: Option<u8>,
     direction: &'static str,
     rtcp: Option<crate::ims::rtcp::RelayRtcpRole>,
+    dtmf_tx: Option<mpsc::Sender<char>>,
 ) {
     let mut buf = [0u8; 2048];
     // Observability only (specs/044 RTP-04): an SSRC change is a legitimate
@@ -266,6 +314,10 @@ fn forward(
     // every packet can't turn this into a log line per packet (PR review,
     // 2026-08-27).
     let mut ssrc_tracker = crate::ims::rtp::SsrcTracker::new();
+    // Fallback path: the carrier offered no telephone-event payload, so each
+    // digit seen on the veth leg is queued for the SIP side to send as INFO.
+    // Deduped by (event, RTP timestamp): one digit spans many packets.
+    let mut last_dtmf: Option<(u8, u32)> = None;
     // Only meaningful when `rtcp` is `Receiver` — the pass-through relay
     // only ever carries PCMU (module doc above), so its clock rate is
     // fixed rather than threaded through as another parameter.
@@ -288,6 +340,25 @@ fn forward(
                     }
                     crate::ims::rtcp::note_rtcp(&rtcp, &pkt, media_start.elapsed(), clock_rate);
                     if Some(payload_type) == src_dtmf_pt {
+                        if let Some(tx) = &dtmf_tx {
+                            if n >= 16 {
+                                let event = buf[12];
+                                let end = buf[13] & 0x80 != 0;
+                                let ts = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+                                if !end && last_dtmf != Some((event, ts)) {
+                                    last_dtmf = Some((event, ts));
+                                    let ch = match event {
+                                        0..=9 => char::from(b'0' + event),
+                                        10 => '*',
+                                        11 => '#',
+                                        _ => '\0',
+                                    };
+                                    if ch != '\0' {
+                                        let _ = tx.send(ch);
+                                    }
+                                }
+                            }
+                        }
                         static DTMF_SEEN: portable_atomic::AtomicU64 =
                             portable_atomic::AtomicU64::new(0);
                         let seen = DTMF_SEEN.fetch_add(1, Ordering::Relaxed);

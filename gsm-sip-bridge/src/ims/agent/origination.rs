@@ -1198,7 +1198,8 @@ pub(super) fn tick_pending_origination(
                                             // (specs/046-rtcp-reporting
                                             // FR-023).
                                             None,
-                                        );
+                                        
+                                            &call_id);
                                         true
                                     };
                                     if started {
@@ -1478,7 +1479,8 @@ fn finish_origination(
                             // Originated calls are out of scope for RTCP
                             // reporting (specs/046-rtcp-reporting FR-023).
                             None,
-                        );
+                        
+                            &call_id);
                         Ok(())
                     };
                     if let Err(e) = relay_result {
@@ -1606,7 +1608,8 @@ fn finish_origination(
                     // Originated calls are out of scope for RTCP reporting
                     // (specs/046-rtcp-reporting FR-023).
                     None,
-                );
+                
+                    &call_id);
                 Ok(())
             };
             if let Err(e) = relay_result {

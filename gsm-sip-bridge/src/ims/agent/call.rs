@@ -13,8 +13,8 @@ use crate::ims::lifecycle::BridgedCall;
 use crate::ims::session::respond;
 use crate::ims::session::Inbound;
 use crate::ims::sip_client::{
-    build_200_ok_bye, build_bye, build_update, random_hex, ByeRequest, SipRequest, SipSink,
-    UpdateRequest,
+    build_200_ok_bye, build_bye, build_info, build_update, random_hex, ByeRequest, InfoRequest,
+    SipRequest, SipSink, UpdateRequest,
 };
 use crate::vowifi::control::{read_msg, reason, write_msg, ControlMessage};
 use chrono::Utc;
@@ -307,6 +307,25 @@ impl DialogInfo {
         })
     }
 
+    /// A DTMF digit toward the carrier as in-dialog `INFO`. Increments the
+    /// dialog `CSeq` like every other request this side originates.
+    pub(super) fn build_info_for(&mut self, call_id: &str, digit: &str) -> String {
+        self.cseq += 1;
+        build_info(&InfoRequest {
+            request_uri: &self.remote_target,
+            route_headers: &self.route_headers,
+            via_transport: if self.use_tcp { "TCP" } else { "UDP" },
+            local_addr: self.local_addr,
+            from: &self.from,
+            to: &self.to,
+            call_id,
+            cseq: self.cseq,
+            branch: &format!("z9hG4bK{}", random_hex(6)),
+            security_verify: self.security_verify.as_deref(),
+            digit,
+        })
+    }
+
     /// This bridge's own RFC 4028 session-timer refresh `UPDATE`
     /// (specs/049). Increments `self.cseq` — so a later `build_bye_for`
     /// always picks a strictly higher `CSeq` than any refresh already sent
@@ -550,6 +569,7 @@ pub(super) fn end_call_best_effort(
     reason: &str,
 ) {
     call.stop.store(true, Ordering::Relaxed);
+    super::veth::forget_dtmf_channel(&call.call_id);
     if let Err(e) = write_msg(
         &mut call.control,
         &ControlMessage::CallEnded {
@@ -588,6 +608,7 @@ pub(super) fn hangup_carrier(
     reason: &str,
 ) {
     call.stop.store(true, Ordering::Relaxed);
+    super::veth::forget_dtmf_channel(&call.call_id);
     let bye = call.dialog.build_bye_for(&call.call_id);
     match session.transport_mut().and_then(|t| t.send(&bye)) {
         Ok(()) => {
