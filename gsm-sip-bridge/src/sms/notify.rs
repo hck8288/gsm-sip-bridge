@@ -126,6 +126,14 @@ pub fn deliver(
     let branch = random_hex(8);
     let call_id = random_hex(12);
     let tag = random_hex(6);
+    // Bind/connect first: the Via must name OUR socket, not the phone's
+    // registration address, or the phone's 200 goes back to itself and every
+    // push looks undelivered.
+    let socket = UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("bind: {e}"))?;
+    socket
+        .connect(binding.source)
+        .map_err(|e| format!("connect {}: {e}", binding.source))?;
+    let local = socket.local_addr().map_err(|e| format!("local_addr: {e}"))?;
     let request = format!(
         "MESSAGE {to} SIP/2.0\r\n\
          Via: SIP/2.0/UDP {local};branch=z9hG4bK{branch}\r\n\
@@ -141,13 +149,11 @@ pub fn deliver(
          \r\n\
          {body}",
         to = binding.contact_uri,
-        local = binding.source,
+        local = local,
         len = body.len(),
     );
-
-    let socket = UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("bind: {e}"))?;
     socket
-        .send_to(request.as_bytes(), binding.source)
+        .send(request.as_bytes())
         .map_err(|e| format!("send MESSAGE to {}: {e}", binding.source))?;
     // Linphone rotates its registration socket every couple of minutes and
     // briefly stops reading the old one while doing so; a fire-and-forget
