@@ -43,7 +43,10 @@ pub fn deliver_global(sender: &str, body: &str) -> Result<(), String> {
         .ok_or_else(|| "no registrar installed").map_err(|e| e.to_string())?;
     match deliver(&target.bindings, &target.ring_aor, sender, body) {
         Ok(()) => Ok(()),
-        Err(error) if error.starts_with("no live registration") => {
+        Err(error)
+            if error.starts_with("no live registration")
+                || error.starts_with("no 200 MESSAGE response") =>
+        {
             // The phone is between REGISTER refreshes (Linphone can be a
             // couple of seconds late after a bridge restart). Keep the text
             // and push it the moment a registration lands.
@@ -146,13 +149,35 @@ pub fn deliver(
     socket
         .send_to(request.as_bytes(), binding.source)
         .map_err(|e| format!("send MESSAGE to {}: {e}", binding.source))?;
-    tracing::info!(
-        sender = %sender,
-        to = %binding.contact_uri,
-        peer = %binding.source,
-        "pushed the inbound SMS to the registered SIP phone"
-    );
-    Ok(())
+    // Linphone rotates its registration socket every couple of minutes and
+    // briefly stops reading the old one while doing so; a fire-and-forget
+    // datagram silently disappears in that window. Wait for the SIP 200 and
+    // let `deliver_global` queue the text for the next registration when it
+    // does not arrive.
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .map_err(|e| format!("set read timeout: {e}"))?;
+    let mut reply = [0u8; 2048];
+    match socket.recv_from(&mut reply) {
+        Ok((n, _)) => {
+            let text = String::from_utf8_lossy(&reply[..n]);
+            if text.contains("SIP/2.0 200") && text.contains(&call_id) {
+                tracing::info!(
+                    sender = %sender,
+                    to = %binding.contact_uri,
+                    peer = %binding.source,
+                    "pushed the inbound SMS to the registered SIP phone"
+                );
+                Ok(())
+            } else {
+                Err(format!(
+                    "no 200 MESSAGE response from the SIP phone: {}",
+                    text.lines().next().unwrap_or_default()
+                ))
+            }
+        }
+        Err(e) => Err(format!("no 200 MESSAGE response from the SIP phone: {e}")),
+    }
 }
 
 fn random_hex(bytes: usize) -> String {
