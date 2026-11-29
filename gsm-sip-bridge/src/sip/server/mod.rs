@@ -122,6 +122,7 @@ impl Registrar {
         let local_addr = socket.local_addr()?;
 
         let bindings = Arc::new(BindingStore::new());
+        crate::sms::notify::install(Arc::clone(&bindings), &config.ring_aor);
         let stop = Arc::new(AtomicBool::new(false));
         let relay = match outbound {
             Some(OutboundDial {

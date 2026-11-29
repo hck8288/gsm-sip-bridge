@@ -8,7 +8,41 @@
 
 use crate::sip::server::BindingStore;
 use std::net::UdpSocket;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
+
+/// The registrar that the VoLTE/IMS agent should push inbound texts to.
+///
+/// The embedded registrar and the IMS agent live in the same process but are
+/// wired independently, so the registrar publishes its binding table here once
+/// at startup. The IMS SMS path then has the same view the VoWiFi path gets
+/// passed explicitly.
+static DELIVERY_TARGET: OnceLock<DeliveryTarget> = OnceLock::new();
+
+#[derive(Clone)]
+struct DeliveryTarget {
+    bindings: Arc<BindingStore>,
+    ring_aor: String,
+}
+
+/// Called by the registrar once its binding table exists.
+pub fn install(bindings: Arc<BindingStore>, ring_aor: &str) {
+    let _ = DELIVERY_TARGET.set(DeliveryTarget {
+        bindings,
+        ring_aor: ring_aor.to_string(),
+    });
+}
+
+/// Push a text received over IMS to the phone registered as `ring_aor`.
+///
+/// Returns an error when no registrar is installed (headless diagnostics that
+/// never started one) or no phone is currently registered.
+pub fn deliver_global(sender: &str, body: &str) -> Result<(), String> {
+    let target = DELIVERY_TARGET
+        .get()
+        .ok_or_else(|| "no registrar installed").map_err(|e| e.to_string())?;
+    deliver(&target.bindings, &target.ring_aor, sender, body)
+}
 
 /// Sends `body` from `sender` to the live registration for `ring_aor`.
 pub fn deliver(
