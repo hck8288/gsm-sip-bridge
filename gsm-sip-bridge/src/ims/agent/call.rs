@@ -92,6 +92,12 @@ pub(super) struct ActiveCall {
     /// never had an inbound INVITE of its own to answer, so any INVITE later
     /// naming that dialog is a modification attempt, never a retransmission.
     pub(super) answered_invite: Option<CachedInviteAnswer>,
+    /// The SDP this side last put on the wire for the carrier leg. Inbound
+    /// calls answer with `answered_invite.answer_sdp`; an outbound call has
+    /// no cached inbound answer, so this keeps its own offer for the `200 OK`
+    /// that answers a session-refresh re-INVITE (which must carry an SDP when
+    /// the re-INVITE has none).
+    pub(super) local_sdp: Option<String>,
     /// Shared state with this call's per-call RTCP thread (specs/046
     /// RTP-01), read at teardown for the far end's and this side's own
     /// media-quality figures. `None` when the call has no RTCP endpoint at
@@ -641,6 +647,7 @@ pub(super) fn test_active_call(call_id: &str, to_tag: &str, caller_from: &str) -
         meter: crate::ims::media_stats::MediaMeter::new(),
         lifecycle: BridgedCall::new(call_id.to_string(), "+919000000000".to_string(), None),
         answered_invite: None,
+        local_sdp: None,
         rtcp: None,
         session_refresh: None,
     }

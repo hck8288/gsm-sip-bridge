@@ -118,6 +118,10 @@ pub(super) struct PendingOrigination {
     /// The `RSeq` already acknowledged, so retransmissions of the *same*
     /// reliable provisional are not PRACKed twice.
     pracked_rseq: Option<u32>,
+    /// The SDP offer this side put on the original INVITE, kept so a later
+    /// session-refresh re-INVITE can be answered with an SDP (our own offer)
+    /// when the refresh carries none.
+    local_offer: String,
     /// The SDP answer a provisional response carried, if any. With a reliable
     /// provisional the offer/answer exchange completes there and the `200 OK`
     /// has no body at all, so this is the only copy of the answer we get.
@@ -418,6 +422,7 @@ pub(super) fn begin_origination(
 
     Some(PendingOrigination {
         step: OriginationStep::AwaitingCarrier,
+        local_offer: offer,
         call_id,
         from_tag,
         branch,
@@ -1377,6 +1382,7 @@ fn finish_origination(
 ) -> Option<ActiveCall> {
     let PendingOrigination {
         step,
+        local_offer,
         call_id,
         from_tag,
         destination,
@@ -1653,6 +1659,9 @@ fn finish_origination(
         // modification attempt (`InDialogInvite::ReInvite`), never a
         // retransmission. See `CachedInviteAnswer`'s doc comment.
         answered_invite: None,
+        // Our own offer, so a session-refresh re-INVITE can be answered with
+        // an SDP body when the refresh carries none.
+        local_sdp: Some(local_offer),
         // The originated-call path is out of scope for RTCP reporting
         // (specs/046-rtcp-reporting FR-023) — only the carrier leg of
         // answered (terminating) calls carries an RTCP endpoint.

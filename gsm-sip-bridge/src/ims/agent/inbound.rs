@@ -769,6 +769,8 @@ pub(super) fn handle_invite(
                     contact,
                     answer_sdp,
                 }),
+                // The refresh answer reuses `answered_invite.answer_sdp`.
+                local_sdp: None,
                 to_tag: to_tag.to_string(),
                 caller,
                 answered_at: Utc::now(),
@@ -1169,6 +1171,8 @@ fn handle_offerless_invite(
             contact,
             answer_sdp: our_offer,
         }),
+        // The refresh answer reuses `answered_invite.answer_sdp`.
+        local_sdp: None,
         to_tag: to_tag.to_string(),
         caller: caller.to_string(),
         answered_at: Utc::now(),

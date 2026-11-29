@@ -3093,14 +3093,29 @@ impl LoopState {
                 // Re-state the cached answer (media unchanged) and echo the
                 // offered `Session-Expires` so the timer keeps running.
                 if req.body_bytes.is_empty() {
-                    // An inbound call has the 200 OK it answered cached; an
-                    // outbound call does not (there was no inbound INVITE to
-                    // answer), so a refresh on that leg is answered with no
-                    // SDP — legal for a no-body session refresh.
+                    // A 200 OK to an in-dialog INVITE MUST carry a Contact
+                    // (RFC 3261 §20.10); omitting it made China Unicom's SBC
+                    // BYE the call ~0.3s after we answered the refresh.
+                    // An inbound call re-states the answer it cached; an
+                    // outbound call re-states its own offer SDP instead.
                     let answer_sdp = call
                         .answered_invite
                         .as_ref()
-                        .map(|cached| cached.answer_sdp.as_str());
+                        .map(|cached| cached.answer_sdp.as_str())
+                        .or(call.local_sdp.as_deref());
+                    let identity = session.origination_identity();
+                    let public_user = identity.split('@').next().unwrap_or(&identity);
+                    let transport = if session.use_tcp { "TCP" } else { "UDP" };
+                    let contact = call
+                        .answered_invite
+                        .as_ref()
+                        .map(|cached| cached.contact.clone())
+                        .unwrap_or_else(|| {
+                            format!(
+                                "<sip:{public_user}@{};transport={transport}>",
+                                format_sip_addr(session.contact_addr)
+                            )
+                        });
                     let mut headers =
                         inbound::uas_answer_headers(&p.reg_cfg.access_network_info).to_vec();
                     if let Some(session_expires) = req.header("Session-Expires") {
@@ -3112,7 +3127,7 @@ impl LoopState {
                         "OK",
                         req,
                         Some(&call.to_tag),
-                        None,
+                        Some(&contact),
                         answer_sdp,
                         &headers,
                     ));
