@@ -51,5 +51,7 @@ mod slot;
 #[cfg(not(feature = "voice-only"))]
 mod worker;
 
+#[cfg(not(feature = "voice-only"))]
 pub use pool::CardPool;
+#[cfg(not(feature = "voice-only"))]
 pub use protocol::{ControlCmdReceiver, ControlCmdSender};

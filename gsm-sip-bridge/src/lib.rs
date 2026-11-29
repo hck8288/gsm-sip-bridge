@@ -1,4 +1,3 @@
-#[cfg(not(feature = "voice-only"))]
 pub mod alerts;
 pub mod amr_forward;
 pub mod cli;
