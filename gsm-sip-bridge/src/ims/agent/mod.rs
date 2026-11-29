@@ -1600,9 +1600,13 @@ fn handle_message(
         }
     }
 
-    // The control-channel path (Agent B's `ControlMessage::SmsReceived`)
-    // pushes this text to the registered SIP phone. Pushing it here too made
-    // every inbound text arrive twice in Linphone/AnySIP.
+    // Push directly from the IMS side: the registrar lives in this process,
+    // so this path works whether or not a call is up. (The old Agent B
+    // control-channel push was removed: it raced this one and, when no call
+    // was active, sometimes never reached the softphone.)
+    if let Err(e) = crate::sms::notify::deliver_global(&sender, &body) {
+        tracing::warn!(error = %e, "could not push the inbound SMS to the registered phone");
+    }
     crate::sms::notify::report_ingest(&sender, &body);
 
     let msg = ControlMessage::SmsReceived {

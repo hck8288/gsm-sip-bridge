@@ -1762,23 +1762,9 @@ fn handle_connection(
             received_at,
         } => {
             reporter.report(AgentState::default(), vec![ObservedEvent::SmsReceived]);
-            // Push the text to the registered SIP phone as a MESSAGE, so the
-            // soft phone is the user-facing SMS surface while the bridge owns
-            // the cellular side.
-            if let Some(bindings) = bindings {
-                if let Err(e) = crate::sms::notify::deliver(
-                    bindings,
-                    &config.sip_server.ring_aor,
-                    &sender,
-                    &body,
-                ) {
-                    tracing::warn!(
-                        sender = %sender,
-                        error = %e,
-                        "could not push the received SMS to the registered SIP phone"
-                    );
-                }
-            }
+            // The IMS side now pushes the text directly (it shares the
+            // registrar's binding table); pushing here as well delivered every
+            // inbound text twice when both paths were live.
             forward_vowifi_sms(
                 store_tx,
                 discord_client,

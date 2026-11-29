@@ -55,8 +55,22 @@ pub fn deliver(
         .get_live(ring_aor, Instant::now())
         .ok_or_else(|| format!("no live registration for AOR {ring_aor:?}"))?;
 
-    // A From user that is a plain cellular number is fine as a SIP user part.
-    let from_user = sender.trim_start_matches('+');
+    // A From user that is a plain cellular number is fine as a SIP user part;
+    // present Chinese mobiles in E.164 so Linphone matches the same contact
+    // whether the cellular side delivered `156...` or `+86156...`.
+    let digits: String = sender.chars().filter(|c| c.is_ascii_digit()).collect();
+    let normalized = if digits.len() == 11 && digits.starts_with('1') {
+        format!("+86{digits}")
+    } else if digits.len() == 13 && digits.starts_with("86") {
+        format!("+{digits}")
+    } else if sender.trim_start_matches('+').starts_with('+') {
+        sender.trim_start_matches('+').to_string()
+    } else if digits.is_empty() {
+        sender.trim_start_matches('+').to_string()
+    } else {
+        format!("+{digits}")
+    };
+    let from_user = normalized.trim_start_matches('+');
     let branch = random_hex(8);
     let call_id = random_hex(12);
     let tag = random_hex(6);
@@ -82,6 +96,12 @@ pub fn deliver(
     socket
         .send_to(request.as_bytes(), binding.source)
         .map_err(|e| format!("send MESSAGE to {}: {e}", binding.source))?;
+    tracing::info!(
+        sender = %sender,
+        to = %binding.contact_uri,
+        peer = %binding.source,
+        "pushed the inbound SMS to the registered SIP phone"
+    );
     Ok(())
 }
 
