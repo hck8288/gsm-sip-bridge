@@ -317,7 +317,7 @@ jobs:
           cargo build --release \
             --target mips-unknown-linux-musl \
             -p gsm-sip-bridge --bin gsm-voice \
-            --features gsm-sip-bridge/pjsip-linked,gsm-sip-bridge/amr-linked \
+            --features gsm-sip-bridge/pjsip-linked,gsm-sip-bridge/amr-linked,gsm-sip-bridge/voice-only \
             -Z build-std=std,panic_abort
           BIN="target/mips-unknown-linux-musl/release/gsm-voice"
           test -f "$BIN"

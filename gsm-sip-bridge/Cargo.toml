@@ -23,6 +23,9 @@ path = "src/bin/sip_echo.rs"
 [features]
 pjsip-linked = ["pjsua-safe/pjsip-linked"]
 amr-linked = ["amr-safe/amr-linked"]
+# `gsm-voice`: compile only the VoLTE voice + SMS command surface (no CS card
+# management, no VoWiFi/ePDG diagnostics, no supervisor, no daemon/web UI).
+voice-only = []
 
 [dependencies]
 portable-atomic = { version = "1", features = ["fallback"] }

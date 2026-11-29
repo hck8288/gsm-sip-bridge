@@ -9,14 +9,20 @@
 //! them addressable. `main.rs` is now argument parsing, logging setup, and a
 //! call to [`run`].
 
+#[cfg(not(feature = "voice-only"))]
 pub mod card;
 pub mod config;
+#[cfg(not(feature = "voice-only"))]
 pub mod daemon;
+#[cfg(not(feature = "voice-only"))]
 pub mod discover;
+#[cfg(not(feature = "voice-only"))]
 pub mod healthcheck;
+#[cfg(not(feature = "voice-only"))]
 pub mod ims;
 pub mod sms_status;
 pub mod volte;
+#[cfg(not(feature = "voice-only"))]
 pub mod vowifi;
 
 use crate::cli::{Cli, Commands};
@@ -36,19 +42,29 @@ pub(crate) fn shell_quote(s: &str) -> String {
 /// that silently falls through and starts the daemon.
 pub fn run(cli: &Cli, command: &Commands) -> ExitCode {
     match command {
+        #[cfg(not(feature = "voice-only"))]
         Commands::Card(args) => card::handle_card_command(args, cli),
+        #[cfg(not(feature = "voice-only"))]
         Commands::ImsRegister(args) => ims::handle_ims_register_command(args),
+        #[cfg(not(feature = "voice-only"))]
         Commands::ImsCall(args) => ims::handle_ims_call_command(args),
+        #[cfg(not(feature = "voice-only"))]
         Commands::VowifiImsAgent(args) => vowifi::handle_vowifi_ims_agent_command(cli, args.line),
+        #[cfg(not(feature = "voice-only"))]
         Commands::VowifiSipAgent => vowifi::handle_vowifi_sip_agent_command(cli),
+        #[cfg(not(feature = "voice-only"))]
         Commands::VowifiStatus => vowifi::handle_vowifi_status_command(cli),
+        #[cfg(not(feature = "voice-only"))]
         Commands::VowifiUsimBridge(args) => {
             crate::vowifi::usim_bridge::run(&args.modem, &args.vpcd_host, args.vpcd_port)
         }
+        #[cfg(not(feature = "voice-only"))]
         Commands::VowifiImsi(args) => crate::vowifi::imsi::run(&args.modem),
+        #[cfg(not(feature = "voice-only"))]
         Commands::VowifiPlmn(args) => {
             crate::vowifi::plmn::run(args.modem.as_deref(), args.pcsc_imsi.as_deref())
         }
+        #[cfg(not(feature = "voice-only"))]
         Commands::ModemIms(args) => vowifi::handle_modem_ims_command(args, cli),
         Commands::VoltePdn(args) => volte::handle_volte_pdn_command(args, cli.config.as_deref()),
         Commands::VolteStatus(args) => volte::handle_volte_status_command(args),
@@ -63,8 +79,11 @@ pub fn run(cli: &Cli, command: &Commands) -> ExitCode {
         Commands::VolteCarrierAgent(args) => volte::handle_volte_carrier_agent_command(args, cli),
         Commands::VolteCleanup(args) => volte::handle_volte_cleanup_command(args.line),
         Commands::Config(args) => config::handle_config_command(args, cli),
+        #[cfg(not(feature = "voice-only"))]
         Commands::Discover(args) => discover::handle_discover_command(args, cli),
+        #[cfg(not(feature = "voice-only"))]
         Commands::Render(args) => discover::handle_render_command(args),
+        #[cfg(not(feature = "voice-only"))]
         Commands::Supervise => {
             let Some(path) = cli.config.as_deref() else {
                 eprintln!("supervise: --config is required");
@@ -72,9 +91,20 @@ pub fn run(cli: &Cli, command: &Commands) -> ExitCode {
             };
             crate::supervise::orchestrate::run(path)
         }
+        #[cfg(not(feature = "voice-only"))]
         Commands::Healthcheck => healthcheck::run(cli),
         Commands::SmsStatus { json } => sms_status::run(cli, *json),
+        #[cfg(not(feature = "voice-only"))]
         Commands::PcscList => crate::modules::pcsc_list::run(),
+        #[cfg(not(feature = "voice-only"))]
         Commands::TcpProbe { host, port } => healthcheck::run_tcp_probe(host, *port),
+        #[cfg(feature = "voice-only")]
+        other => {
+            eprintln!(
+                "gsm-voice: {:?} is not part of the VoLTE voice + SMS build",
+                std::mem::discriminant(other)
+            );
+            ExitCode::FAILURE
+        }
     }
 }
