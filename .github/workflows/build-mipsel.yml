@@ -3,7 +3,7 @@ name: Build mipsel binary (EC20 / GL-MiFi (big-endian MIPS))
 on:
   workflow_dispatch:
   push:
-    branches: ["ec20-ecm"]
+    branches: ["ec20-ecm", "gsm-voice"]
 
 env:
   PJSIP_VERSION: "2.16"
