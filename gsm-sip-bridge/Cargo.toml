@@ -9,6 +9,10 @@ name = "gsm-sip-bridge"
 path = "src/main.rs"
 
 [[bin]]
+name = "gsm-voice"
+path = "src/bin/gsm_voice.rs"
+
+[[bin]]
 name = "gsm-echo"
 path = "src/bin/gsm_echo.rs"
 
