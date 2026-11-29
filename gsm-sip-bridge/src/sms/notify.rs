@@ -92,3 +92,73 @@ fn random_hex(bytes: usize) -> String {
     }
     out
 }
+
+/// Mirrors an IMS-received text into SimAdmin's inbox (it cannot see IMS SMS:
+/// ModemManager only reads the modem's own storage). No-op when the URL is
+/// unset, so standalone bridge deployments are unaffected.
+pub fn report_ingest(sender: &str, body: &str) {
+    let Ok(url) = std::env::var("GSB_SIMADMIN_INGEST_URL") else {
+        return;
+    };
+    let Some((host, port, path)) = parse_http_url(&url) else {
+        tracing::warn!(url, "GSB_SIMADMIN_INGEST_URL is not http://host:port/path");
+        return;
+    };
+    let payload = format!(
+        "{{\"phone_number\":\"{}\",\"content\":\"{}\",\"timestamp\":\"{}\"}}",
+        json_escape(sender),
+        json_escape(body),
+        chrono::Utc::now().to_rfc3339(),
+    );
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    let addr = format!("{host}:{port}");
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(
+        &addr.parse().unwrap_or_else(|_| "127.0.0.1:8081".parse().unwrap()),
+        std::time::Duration::from_secs(2),
+    ) else {
+        tracing::warn!(addr, "could not reach SimAdmin to mirror the inbound SMS");
+        return;
+    };
+    use std::io::{Read, Write};
+    if let Err(e) = stream.write_all(request.as_bytes()) {
+        tracing::warn!(error = %e, "failed to POST the inbound SMS to SimAdmin");
+        return;
+    }
+    let mut reply = String::new();
+    let _ = stream.read_to_string(&mut reply);
+    if !reply.starts_with("HTTP/1.1 200") && !reply.starts_with("HTTP/1.0 200") {
+        tracing::warn!(reply = %reply.lines().next().unwrap_or(""), "SimAdmin rejected the mirrored SMS");
+    }
+}
+
+fn parse_http_url(url: &str) -> Option<(String, u16, String)> {
+    let rest = url.strip_prefix("http://")?;
+    let (hostport, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let (host, port) = match hostport.rsplit_once(':') {
+        Some((h, p)) => (h.to_string(), p.parse().ok()?),
+        None => (hostport.to_string(), 80),
+    };
+    Some((host, port, path.to_string()))
+}
+
+fn json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}

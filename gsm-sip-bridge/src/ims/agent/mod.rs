@@ -1603,6 +1603,7 @@ fn handle_message(
     if let Err(e) = crate::sms::notify::deliver_global(&sender, &body) {
         tracing::warn!(error = %e, "could not push the inbound SMS to the registered phone");
     }
+    crate::sms::notify::report_ingest(&sender, &body);
 
     let msg = ControlMessage::SmsReceived {
         sender: sender.clone(),
