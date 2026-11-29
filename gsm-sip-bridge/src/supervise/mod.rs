@@ -33,6 +33,7 @@ pub mod line_supervisor;
 pub mod orchestrate;
 #[cfg(not(feature = "voice-only"))]
 pub mod orchestrate_prime;
+#[cfg(not(feature = "voice-only"))]
 pub mod orchestrate_volte;
 pub mod render;
 pub mod runner;
