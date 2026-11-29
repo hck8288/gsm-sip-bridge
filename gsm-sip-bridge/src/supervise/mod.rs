@@ -31,6 +31,7 @@ pub mod engines;
 pub mod epdg_iface;
 pub mod line_supervisor;
 pub mod orchestrate;
+#[cfg(not(feature = "voice-only"))]
 pub mod orchestrate_prime;
 pub mod orchestrate_volte;
 pub mod render;
