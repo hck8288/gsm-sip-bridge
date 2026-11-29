@@ -662,7 +662,8 @@ fn handle_register(
         expires_at: now + Duration::from_secs(u64::from(granted)),
         user_agent: request.header("User-Agent").map(str::to_string),
     });
-    crate::sms::notify::flush_pending();
+    // Do not make REGISTER wait on the 2s MESSAGE ack of a queued text.
+    std::thread::spawn(crate::sms::notify::flush_pending);
 
     crate::metrics::SIP_SERVER_REGISTRATIONS_TOTAL
         .with_label_values(&["accepted"])
