@@ -97,6 +97,16 @@ fn random_hex(bytes: usize) -> String {
 /// ModemManager only reads the modem's own storage). No-op when the URL is
 /// unset, so standalone bridge deployments are unaffected.
 pub fn report_ingest(sender: &str, body: &str) {
+    report_message("incoming", sender, body);
+}
+
+/// Mirrors a text the SIP phone sent (and the bridge turned into a real SMS)
+/// into SimAdmin's inbox, so the web UI and the softphone share one history.
+pub fn report_outbound(number: &str, body: &str) {
+    report_message("outgoing", number, body);
+}
+
+fn report_message(direction: &str, number: &str, body: &str) {
     let Ok(url) = std::env::var("GSB_SIMADMIN_INGEST_URL") else {
         return;
     };
@@ -105,10 +115,11 @@ pub fn report_ingest(sender: &str, body: &str) {
         return;
     };
     let payload = format!(
-        "{{\"phone_number\":\"{}\",\"content\":\"{}\",\"timestamp\":\"{}\"}}",
-        json_escape(sender),
+        "{{\"phone_number\":\"{}\",\"content\":\"{}\",\"timestamp\":\"{}\",\"direction\":\"{}\"}}",
+        json_escape(number),
         json_escape(body),
         chrono::Utc::now().to_rfc3339(),
+        direction,
     );
     let request = format!(
         "POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",

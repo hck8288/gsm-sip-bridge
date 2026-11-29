@@ -728,17 +728,49 @@ fn parse_contact_uri(contact: &str) -> Option<String> {
 /// only valid after the hostport per RFC 3261, never inside userinfo, so
 /// splitting on the first `@` after the scheme is sufficient.
 /// Turns a registered phone's SIP `MESSAGE` into an SMS through the modem.
+fn phone_like(user: &str) -> bool {
+    let digits = user.strip_prefix('+').unwrap_or(user);
+    digits.len() >= 5 && digits.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Linphone/AnySIP put the real callee in `To` and can leave the Request-URI
+/// as their own AOR (`sip:1001@...`). Prefer a phone-number-shaped user from
+/// either header, only then fall back to the Request-URI.
+fn message_destination(request: &SipRequest) -> Option<String> {
+    if let Some(user) = uri_user(&request.request_uri) {
+        if phone_like(user) {
+            return Some(user.to_string());
+        }
+    }
+    let to = request.header("To").unwrap_or_default();
+    let digits: String = to
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit() && *c != '+')
+        .take_while(|c| c.is_ascii_digit() || *c == '+')
+        .collect();
+    if phone_like(&digits) {
+        return Some(digits);
+    }
+    uri_user(&request.request_uri).map(str::to_string)
+}
+
 fn handle_phone_message(request: &SipRequest, state: &ServerState) -> Response {
     let Some(at_port) = state.sms_at_port.as_deref() else {
         return Response::new(503, "Service Unavailable");
     };
-    let Some(destination) = uri_user(&request.request_uri) else {
+    let Some(destination) = message_destination(request) else {
         return Response::new(400, "Bad Request");
     };
     if request.body.trim().is_empty() {
         return Response::new(400, "Bad Request");
     }
-    match crate::sms::at_send::send(at_port, destination, &request.body) {
+    tracing::debug!(
+        request_uri = %request.request_uri,
+        to = request.header("To").unwrap_or_default(),
+        destination = %destination,
+        "sip_server: phone-originated MESSAGE"
+    );
+    match crate::sms::at_send::send(at_port, &destination, &request.body) {
         Ok(reference) => {
             tracing::info!(
                 destination = %destination,
@@ -746,6 +778,7 @@ fn handle_phone_message(request: &SipRequest, state: &ServerState) -> Response {
                 reference = %reference.trim(),
                 "sip_server: relayed a SIP MESSAGE as SMS"
             );
+            crate::sms::notify::report_outbound(&destination, &request.body);
             Response::new(200, "OK")
         }
         Err(e) => {

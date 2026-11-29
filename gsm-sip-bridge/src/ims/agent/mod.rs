@@ -1600,9 +1600,9 @@ fn handle_message(
         }
     }
 
-    if let Err(e) = crate::sms::notify::deliver_global(&sender, &body) {
-        tracing::warn!(error = %e, "could not push the inbound SMS to the registered phone");
-    }
+    // The control-channel path (Agent B's `ControlMessage::SmsReceived`)
+    // pushes this text to the registered SIP phone. Pushing it here too made
+    // every inbound text arrive twice in Linphone/AnySIP.
     crate::sms::notify::report_ingest(&sender, &body);
 
     let msg = ControlMessage::SmsReceived {
