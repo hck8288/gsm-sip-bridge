@@ -335,6 +335,20 @@ jobs:
           file "$BIN"
           ls -lh "$BIN"
 
+      - name: Smoke-run the mips binary under qemu
+        run: |
+          set -eux
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-static
+          BIN="target/mips-unknown-linux-musl/release/gsm-voice"
+          qemu-mips-static "$BIN" --version
+          # The voice-only build must refuse a command it does not carry.
+          if qemu-mips-static "$BIN" supervise > /tmp/out 2>&1; then
+            echo "gsm-voice accepted an unsupported subcommand" >&2
+            exit 1
+          fi
+          grep -qi "only" /tmp/out || { cat /tmp/out; exit 1; }
+
       - name: Upload binary artifact
         uses: actions/upload-artifact@v4
         with:
