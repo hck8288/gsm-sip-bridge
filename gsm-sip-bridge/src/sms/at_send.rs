@@ -23,6 +23,14 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 /// Sends `body` as an SMS to `number` through `at_port`, returning the modem's
 /// `+CMGS: <n>` reference on success.
 pub fn send(at_port: &str, number: &str, body: &str) -> Result<String, String> {
+    // When ModemManager owns the modem's AT port (OpenWrt GL-MiFi deployment),
+    // a second process cannot open /dev/ttyUSB2. The bridge then sends through
+    // the manager's D-Bus Messaging interface via its `mmcli` CLI, which also
+    // keeps SIM/SMS state consistent with the SimAdmin UI.
+    if at_port.eq_ignore_ascii_case("mmcli") || at_port.starts_with("mmcli:") {
+        return send_via_mmcli(number, body);
+    }
+
     let mut port = serialport::new(at_port, BAUD)
         .timeout(Duration::from_millis(200))
         .open()
@@ -92,4 +100,44 @@ fn read_until(
         "timed out waiting for {needle:?}, got {:?}",
         String::from_utf8_lossy(&buf)
     ))
+}
+
+/// Sends through ModemManager's Messaging interface (`mmcli`), for deployments
+/// where the manager owns the modem's AT port.
+fn send_via_mmcli(number: &str, body: &str) -> Result<String, String> {
+    use std::process::Command;
+
+    // mmcli splits `key=value` pairs on commas; quote the text so an ordinary
+    // sentence stays one value. Single quotes inside the body are the caller's
+    // problem (the handsets in this deployment send plain ASCII).
+    let text = body.replace('\'', "''");
+    let create_arg = format!("number={number},text='{text}'");
+    let created = Command::new("mmcli")
+        .args(["-m", "any", "--messaging-create-sms", &create_arg])
+        .output()
+        .map_err(|e| format!("run mmcli create: {e}"))?;
+    if !created.status.success() {
+        return Err(format!(
+            "mmcli create failed: {}",
+            String::from_utf8_lossy(&created.stderr).trim()
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&created.stdout);
+    let path = stdout
+        .lines()
+        .find_map(|line| line.split_whitespace().find(|w| w.starts_with("/org/")))
+        .map(str::to_string)
+        .ok_or_else(|| format!("no SMS object path in mmcli output: {stdout}"))?;
+
+    let sent = Command::new("mmcli")
+        .args(["-s", &path, "--send"])
+        .output()
+        .map_err(|e| format!("run mmcli send: {e}"))?;
+    if !sent.status.success() {
+        return Err(format!(
+            "mmcli send failed: {}",
+            String::from_utf8_lossy(&sent.stderr).trim()
+        ));
+    }
+    Ok(format!("mmcli: {path}"))
 }
