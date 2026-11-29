@@ -139,10 +139,18 @@ pub fn deliver(
     // handset cannot resolve, so replying from that conversation failed; the
     // local address we are sending from is the same host:port the phone sends
     // its own MESSAGEs to.
-    let local_domain = match local.ip() {
+    let raw_domain = match local.ip() {
         std::net::IpAddr::V4(ip) => ip.to_string(),
         std::net::IpAddr::V6(ip) => format!("[{ip}]"),
     };
+    // On a DDNS deployment the handset must be able to resolve what we put in
+    // From (it is the address it will reply to). `GSB_SIP_DOMAIN` wins over the
+    // local address; set it to the public hostname in the service env.
+    let local_domain = std::env::var("GSB_SIP_DOMAIN")
+        .ok()
+        .map(|domain| domain.trim().to_string())
+        .filter(|domain| !domain.is_empty())
+        .unwrap_or(raw_domain);
     let request = format!(
         "MESSAGE {to} SIP/2.0\r\n\
          Via: SIP/2.0/UDP {local};branch=z9hG4bK{branch}\r\n\
