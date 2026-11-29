@@ -339,10 +339,22 @@ fn handle_datagram(
         // text as the body is sent out as a real SMS through the modem. Only a
         // peer that has an authenticated REGISTER binding may do this, so the
         // registrar never becomes an unauthenticated SMS gateway.
-        "MESSAGE" => match state.bindings.find_by_source(peer, now) {
-            Some(_) => handle_phone_message(&request, state),
-            None => Response::new(403, "Forbidden"),
-        },
+        "MESSAGE" => {
+            tracing::debug!(
+                peer = %peer,
+                request_uri = %request.request_uri,
+                to = request.header("To").unwrap_or_default(),
+                from = request.header("From").unwrap_or_default(),
+                "sip_server: received MESSAGE"
+            );
+            match state.bindings.find_by_source(peer, now) {
+                Some(_) => handle_phone_message(&request, state),
+                None => {
+                    tracing::warn!(peer = %peer, "sip_server: MESSAGE from an unregistered source");
+                    Response::new(403, "Forbidden")
+                }
+            }
+        }
         "INVITE" => match state.outbound.map(|o| o.port) {
             Some(local_port) => match state.bindings.find_by_source(peer, now) {
                 Some(binding) => match uri_user(&request.request_uri) {
