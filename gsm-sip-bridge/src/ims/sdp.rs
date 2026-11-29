@@ -160,13 +160,17 @@ pub fn build_offer(local_ip: IpAddr, rtp_port: u16, session_id: u64, offer: Code
         }
     };
 
+    // DTMF (RFC 4733) must be offered by us on the carrier leg too: without
+    // a telephone-event payload in the offer the network never sends digits,
+    // so a phone pressing keys has no way to reach an IVR. 101 is the
+    // conventional dynamic type and does not collide with AMR-WB's 96.
     let mut sdp = format!(
         "v=0\r\n\
          o=- {session_id} {session_id} IN {addrtype} {local_ip}\r\n\
          s=gsm-sip-bridge test call\r\n\
          c=IN {addrtype} {local_ip}\r\n\
          t=0 0\r\n\
-         m=audio {rtp_port} RTP/AVP {payload_types}\r\n",
+         m=audio {rtp_port} RTP/AVP {payload_types} 101\r\n",
     );
     // rtpmap lines follow the same order as the m= line, so the preference is
     // stated consistently rather than only in the payload-type list.
@@ -186,6 +190,7 @@ pub fn build_offer(local_ip: IpAddr, rtp_port: u16, session_id: u64, offer: Code
             sdp.push_str(&pcmu_rtpmap);
         }
     }
+    sdp.push_str("a=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-15\r\n");
     sdp.push_str("a=sendrecv\r\n");
     sdp
 }
