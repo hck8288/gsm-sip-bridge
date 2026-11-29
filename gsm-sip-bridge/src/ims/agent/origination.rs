@@ -1199,7 +1199,7 @@ pub(super) fn tick_pending_origination(
                                             // FR-023).
                                             None,
                                         
-                                            &call_id);
+                                            &p.call_id);
                                         true
                                     };
                                     if started {
