@@ -984,6 +984,7 @@ fn dtmf_relay_target(call_id: i32, digit: i32) -> Option<(i32, char)> {
 #[rustfmt::skip]
 unsafe extern "C" fn on_dtmf_digit_cb(call_id: pjsua_sys::pjsua_call_id, digit: std::os::raw::c_int) { // SAFETY: PJSIP invokes with a valid call_id after init; the digit buffer outlives pjsua_call_dial_dtmf, which copies it
     let Some((peer, ch)) = dtmf_relay_target(call_id, digit) else {
+        tracing::debug!(call_id, digit, "received a DTMF digit with no paired call to relay it to");
         return;
     };
     let mut buf = [0 as std::os::raw::c_char; 2];

@@ -199,6 +199,11 @@ pub fn relay_rtp(
     // thread counts downlink from the carrier, the veth→carrier thread counts
     // uplink from the telephone leg. Read together at teardown, they are the
     // FR-017 both-ways verdict.
+    tracing::info!(
+        carrier_dtmf_pt = ?carrier_dtmf_pt,
+        veth_dtmf_pt = ?veth_dtmf_pt,
+        "RTP passthrough relay DTMF payload types"
+    );
     let h1 = std::thread::spawn(move || {
         forward(
             carrier,
@@ -283,6 +288,17 @@ fn forward(
                     }
                     crate::ims::rtcp::note_rtcp(&rtcp, &pkt, media_start.elapsed(), clock_rate);
                     if Some(payload_type) == src_dtmf_pt {
+                        static DTMF_SEEN: portable_atomic::AtomicU64 =
+                            portable_atomic::AtomicU64::new(0);
+                        let seen = DTMF_SEEN.fetch_add(1, Ordering::Relaxed);
+                        if seen < 20 {
+                            tracing::debug!(
+                                direction,
+                                payload_type,
+                                dst_dtmf_pt = ?dst_dtmf_pt,
+                                "passthrough relay saw a DTMF telephone-event packet"
+                            );
+                        }
                         if let Some(dst_pt) = dst_dtmf_pt {
                             if Some(dst_pt) != src_dtmf_pt {
                                 relabel_dtmf_payload_type(&mut buf[..n], dst_pt);
