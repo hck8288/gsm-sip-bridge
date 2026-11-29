@@ -728,6 +728,99 @@ fn parse_contact_uri(contact: &str) -> Option<String> {
 /// only valid after the hostport per RFC 3261, never inside userinfo, so
 /// splitting on the first `@` after the scheme is sufficient.
 /// Turns a registered phone's SIP `MESSAGE` into an SMS through the modem.
+/// Linphone re-sends a MESSAGE until its 200 OK arrives, and sending the SMS
+/// takes seconds, so without this transaction cache one text became several
+/// identical SMS. Keyed by Call-ID+CSeq (the SIP transaction identity).
+fn message_already_handled(request: &SipRequest) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static SEEN: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    let key = format!(
+        "{}|{}",
+        request.header("Call-ID").unwrap_or_default(),
+        request.header("CSeq").unwrap_or_default()
+    );
+    let seen = SEEN.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = seen.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|_, at| at.elapsed() < Duration::from_secs(120));
+    if guard.contains_key(&key) {
+        return true;
+    }
+    guard.insert(key, Instant::now());
+    false
+}
+
+/// Linphone sends `application/im-iscomposing+xml` messages alongside the
+/// real text ("state: active", contenttype, refresh). They are not texts and
+/// must never become SMS. For multipart MESSAGE bodies, take the first
+/// text/plain part and drop everything else.
+fn message_text(request: &SipRequest) -> Option<String> {
+    let content_type = request.header("Content-Type").unwrap_or_default();
+    let lower = content_type.to_ascii_lowercase();
+    if lower.contains("im-iscomposing") || lower.contains("application/xml") {
+        return None;
+    }
+    let body = request.body.trim();
+    if body.is_empty() {
+        return None;
+    }
+    if lower.starts_with("multipart/") {
+        let mut in_part = false;
+        let mut skipping_headers = false;
+        let mut text = String::new();
+        for line in body.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("--") && trimmed.len() > 2 {
+                if in_part {
+                    break;
+                }
+                continue;
+            }
+            if trimmed.to_ascii_lowercase().starts_with("content-type:") {
+                in_part = trimmed.to_ascii_lowercase().contains("text/plain");
+                skipping_headers = in_part;
+                continue;
+            }
+            if in_part {
+                if skipping_headers {
+                    if trimmed.is_empty() {
+                        skipping_headers = false;
+                    }
+                    continue;
+                }
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        let text = text.trim().to_string();
+        return (!text.is_empty()).then_some(text);
+    }
+    if body.contains("<isComposing") {
+        return None;
+    }
+    Some(body.to_string())
+}
+
+/// 156… / 861… / 0086… / +86… all mean the same Chinese mobile number.
+fn normalize_destination(raw: &str) -> String {
+    let cleaned: String = raw.chars().filter(|c| c.is_ascii_digit() || *c == '+').collect();
+    let digits = cleaned.trim_start_matches('+');
+    if let Some(rest) = digits.strip_prefix("0086") {
+        return format!("+86{rest}");
+    }
+    if digits.len() == 11 && digits.starts_with('1') {
+        return format!("+86{digits}");
+    }
+    if digits.len() == 13 && digits.starts_with("86") {
+        return format!("+{digits}");
+    }
+    if cleaned.starts_with('+') {
+        return cleaned;
+    }
+    format!("+{digits}")
+}
+
 fn phone_like(user: &str) -> bool {
     let digits = user.strip_prefix('+').unwrap_or(user);
     digits.len() >= 5 && digits.chars().all(|c| c.is_ascii_digit())
@@ -758,19 +851,26 @@ fn handle_phone_message(request: &SipRequest, state: &ServerState) -> Response {
     let Some(at_port) = state.sms_at_port.as_deref() else {
         return Response::new(503, "Service Unavailable");
     };
+    // Linphone sends composing notifications as MESSAGEs and retransmits its
+    // real text until we answer; skip the former and de-duplicate the latter.
+    if message_already_handled(request) {
+        return Response::new(200, "OK");
+    }
     let Some(destination) = message_destination(request) else {
         return Response::new(400, "Bad Request");
     };
-    if request.body.trim().is_empty() {
-        return Response::new(400, "Bad Request");
-    }
+    let destination = normalize_destination(&destination);
+    let Some(text) = message_text(request) else {
+        return Response::new(200, "OK");
+    };
     tracing::debug!(
         request_uri = %request.request_uri,
         to = request.header("To").unwrap_or_default(),
         destination = %destination,
+        bytes = text.len(),
         "sip_server: phone-originated MESSAGE"
     );
-    match crate::sms::at_send::send(at_port, &destination, &request.body) {
+    match crate::sms::at_send::send(at_port, &destination, &text) {
         Ok(reference) => {
             tracing::info!(
                 destination = %destination,
@@ -778,7 +878,7 @@ fn handle_phone_message(request: &SipRequest, state: &ServerState) -> Response {
                 reference = %reference.trim(),
                 "sip_server: relayed a SIP MESSAGE as SMS"
             );
-            crate::sms::notify::report_outbound(&destination, &request.body);
+            crate::sms::notify::report_outbound(&destination, &text);
             Response::new(200, "OK")
         }
         Err(e) => {
