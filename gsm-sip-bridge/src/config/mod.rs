@@ -270,6 +270,9 @@ pub struct SipServerAccount {
 /// `build::build_sip_server`.
 #[derive(Clone, Debug)]
 pub struct SipServerConfig {
+    /// Not a TOML key: derived from `[sms].at_port`/`[sms].enabled` so the
+    /// registrar can turn a phone's SIP MESSAGE into a real SMS.
+    pub sms_at_port: Option<String>,
     pub enabled: bool,
     pub listen_addr: String,
     pub listen_port: u16,
@@ -383,6 +386,8 @@ pub struct SmsConfig {
     pub enabled: bool,
     pub discord_webhook_url: Secret<String>,
     pub db_path: String,
+    /// `[sms].at_port` — the modem's AT SMS interface for MO messages.
+    pub at_port: String,
     /// Re-post undelivered Discord notifications (specs/121-sms-alert-retry).
     pub retry_enabled: bool,
     /// Interval of the background retry sweep, per process owning an SMS client.

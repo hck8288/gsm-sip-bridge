@@ -38,7 +38,7 @@ const MAX_DATAGRAM: usize = 8192;
 
 /// What we advertise in `Allow`. Deliberately not `REGISTER`-only: a handset
 /// reads this to decide what it may send us.
-const ALLOW: &str = "INVITE, ACK, BYE, CANCEL, OPTIONS, REGISTER";
+const ALLOW: &str = "INVITE, ACK, BYE, CANCEL, OPTIONS, REGISTER, MESSAGE";
 
 /// Called on the serve loop's idle tick with `(live_bindings,
 /// ring_aor_is_registered)`.
@@ -135,6 +135,7 @@ impl Registrar {
             _ => None,
         };
         let state = Arc::new(ServerState {
+            sms_at_port: config.sms_at_port.clone(),
             config: config.clone(),
             nonces: auth::NonceStore::new(Duration::from_secs(config.nonce_lifetime_sec)),
             bindings: Arc::clone(&bindings),
@@ -211,6 +212,9 @@ impl Drop for Registrar {
 
 struct ServerState {
     config: SipServerConfig,
+    /// `[sms].at_port` when SMS is enabled: a registered phone's MESSAGE is
+    /// sent out as a real SMS through this serial port.
+    sms_at_port: Option<String>,
     nonces: auth::NonceStore,
     bindings: Arc<BindingStore>,
     /// `Some` when `[outbound].enabled` — see `start_observed`.
@@ -330,6 +334,14 @@ fn handle_datagram(
         // that can actually accept the call and place the mobile leg —
         // never any phone regardless of registration, which would let an
         // unauthenticated peer probe for a dial-out primitive.
+        // A registered phone's SMS: `MESSAGE sip:+8613...@<registrar>` with the
+        // text as the body is sent out as a real SMS through the modem. Only a
+        // peer that has an authenticated REGISTER binding may do this, so the
+        // registrar never becomes an unauthenticated SMS gateway.
+        "MESSAGE" => match state.bindings.find_by_source(peer, now) {
+            Some(_) => handle_phone_message(&request, state),
+            None => Response::new(403, "Forbidden"),
+        },
         "INVITE" => match state.outbound.map(|o| o.port) {
             Some(local_port) => match state.bindings.find_by_source(peer, now) {
                 Some(binding) => match uri_user(&request.request_uri) {
@@ -714,6 +726,34 @@ fn parse_contact_uri(contact: &str) -> Option<String> {
 /// (specs/025-outbound-calling review). URI parameters are grammatically
 /// only valid after the hostport per RFC 3261, never inside userinfo, so
 /// splitting on the first `@` after the scheme is sufficient.
+/// Turns a registered phone's SIP `MESSAGE` into an SMS through the modem.
+fn handle_phone_message(request: &SipRequest, state: &ServerState) -> Response {
+    let Some(at_port) = state.sms_at_port.as_deref() else {
+        return Response::new(503, "Service Unavailable");
+    };
+    let Some(destination) = uri_user(&request.request_uri) else {
+        return Response::new(400, "Bad Request");
+    };
+    if request.body.trim().is_empty() {
+        return Response::new(400, "Bad Request");
+    }
+    match crate::sms::at_send::send(at_port, destination, &request.body) {
+        Ok(reference) => {
+            tracing::info!(
+                destination = %destination,
+                bytes = request.body.len(),
+                reference = %reference.trim(),
+                "sip_server: relayed a SIP MESSAGE as SMS"
+            );
+            Response::new(200, "OK")
+        }
+        Err(e) => {
+            tracing::warn!(destination = %destination, error = %e, "sip_server: SMS send failed");
+            Response::new(500, "Server Internal Error")
+        }
+    }
+}
+
 fn uri_user(uri: &str) -> Option<&str> {
     let after_scheme = uri.split_once(':')?.1;
     let (user, _) = after_scheme.split_once('@')?;

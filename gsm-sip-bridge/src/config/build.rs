@@ -339,6 +339,7 @@ fn build_sms(raw: RawSms) -> BridgeResult<SmsConfig> {
         enabled: raw.enabled,
         discord_webhook_url: raw.discord_webhook_url,
         db_path: raw.db_path,
+        at_port: raw.at_port,
         retry_enabled: raw.retry_enabled,
         retry_interval_sec: in_range(
             raw.retry_interval_sec,
@@ -1112,6 +1113,7 @@ fn build_sip_server(raw: RawSipServer) -> BridgeResult<SipServerConfig> {
         .collect();
 
     let cfg = SipServerConfig {
+        sms_at_port: None,
         enabled: raw.enabled,
         listen_addr: raw.listen_addr,
         listen_port: raw.listen_port,
@@ -1370,7 +1372,10 @@ pub fn build(raw: RawConfig) -> BridgeResult<AppConfig> {
     // Built first: `[sip_server].enabled` changes which `[sip]` and `[bridge]`
     // keys are required versus forbidden, so those two need it in hand. Same
     // shape as `build_alerts(raw.alerts, &sms)` above.
-    let sip_server = build_sip_server(raw.sip_server)?;
+    let mut sip_server = build_sip_server(raw.sip_server)?;
+    // The registrar turns a registered phone's SIP MESSAGE into a real text
+    // through the modem's own AT SMS interface.
+    sip_server.sms_at_port = sms.enabled.then(|| sms.at_port.clone());
     let vowifi = build_vowifi(raw.vowifi)?;
     let volte = build_volte(raw.volte, &vowifi)?;
     // Cross-section, so it runs once all three exist rather than inside any one

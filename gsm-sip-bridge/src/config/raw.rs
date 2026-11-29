@@ -146,6 +146,10 @@ section! {
         pub enabled: bool,
         pub discord_webhook_url: Secret<String>,
         pub db_path: String,
+        /// Serial port the modem's AT SMS interface listens on. The EC20's
+        /// IMS AT traffic uses another port, so MO SMS can ride this one
+        /// without disturbing the registered line.
+        pub at_port: String,
         pub retry_enabled: bool,
         pub retry_interval_sec: u64,
         pub retry_max_age_sec: u64,
@@ -158,6 +162,7 @@ impl Default for RawSms {
             enabled: true,
             discord_webhook_url: Secret::new(String::new()),
             db_path: super::DEFAULT_SMS_DB_PATH.to_string(),
+            at_port: "/dev/ttyUSB2".to_string(),
             retry_enabled: true,
             retry_interval_sec: 3600,
             retry_max_age_sec: 604_800,
