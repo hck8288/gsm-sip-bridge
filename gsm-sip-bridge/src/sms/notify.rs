@@ -119,7 +119,7 @@ pub fn deliver(
     } else {
         format!("+{digits}")
     };
-    let from_user = normalized.trim_start_matches('+');
+    let from_user = normalized.as_str();
     let branch = random_hex(8);
     let call_id = random_hex(12);
     let tag = random_hex(6);
@@ -128,6 +128,7 @@ pub fn deliver(
          Via: SIP/2.0/UDP {local};branch=z9hG4bK{branch}\r\n\
          Max-Forwards: 70\r\n\
          From: <sip:{from_user}@gsm-sip-bridge>;tag={tag}\r\n\
+         P-Asserted-Identity: <tel:{from_user}>\r\n\
          To: <{to}>\r\n\
          Call-ID: {call_id}@gsm-sip-bridge\r\n\
          CSeq: 1 MESSAGE\r\n\
