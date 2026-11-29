@@ -24,21 +24,31 @@
 
 pub mod at_commander;
 pub(crate) mod at_worker;
+#[cfg(not(feature = "voice-only"))]
 pub mod audio_pipeline;
+#[cfg(not(feature = "voice-only"))]
 pub mod beep;
+#[cfg(not(feature = "voice-only"))]
 pub mod card;
 pub mod discovery;
 pub mod modem_lock;
 pub mod pcsc_card;
+#[cfg(not(feature = "voice-only"))]
 pub mod pcsc_list;
+#[cfg(not(feature = "voice-only"))]
 pub mod scheduler;
 pub mod signal;
 pub mod usim;
 
+#[cfg(not(feature = "voice-only"))]
 mod pool;
+#[cfg(not(feature = "voice-only"))]
 mod protocol;
+#[cfg(not(feature = "voice-only"))]
 mod restart_policy;
+#[cfg(not(feature = "voice-only"))]
 mod slot;
+#[cfg(not(feature = "voice-only"))]
 mod worker;
 
 pub use pool::CardPool;

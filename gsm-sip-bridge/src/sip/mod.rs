@@ -1,3 +1,4 @@
+#[cfg(not(feature = "voice-only"))]
 pub mod alsa_media_port;
 pub mod outbound;
 pub mod server;

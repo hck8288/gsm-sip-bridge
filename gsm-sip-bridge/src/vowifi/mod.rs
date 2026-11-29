@@ -21,9 +21,12 @@ mod codecs;
 pub mod control;
 pub mod discovery;
 pub(crate) mod forward;
+#[cfg(not(feature = "voice-only"))]
 pub mod ims_mode;
+#[cfg(not(feature = "voice-only"))]
 pub mod imsi;
 pub mod plmn;
+#[cfg(not(feature = "voice-only"))]
 pub mod usim_bridge;
 
 use crate::config::{

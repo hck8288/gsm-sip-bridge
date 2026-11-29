@@ -1,4 +1,6 @@
+#[cfg(not(feature = "voice-only"))]
 pub mod ingest;
+#[cfg(not(feature = "voice-only"))]
 pub mod server;
 
 use once_cell::sync::Lazy;
