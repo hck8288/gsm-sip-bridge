@@ -333,9 +333,14 @@ impl SipServerConfig {
         if caller_did.is_empty() {
             return self.identity_uri();
         }
+        // The carrier may deliver the caller as `156...` while the SMS path
+        // normalises to `+86156...`; without the same rule here the same person
+        // becomes two contacts in the handset. One canonical E.164 form for
+        // both paths.
+        let normalized = normalize_caller_number(caller_did);
         format!(
             "sip:{}@{}:{}",
-            caller_did,
+            normalized,
             self.identity_host(),
             self.listen_port
         )
@@ -3885,4 +3890,28 @@ password = "s3cret"
         swu("[[vowifi.line]]\nmodem_port = \"/dev/ttyUSB2\"\ntunnel_address_family = \"dual\"\n")
             .expect("line dual under swu");
     }
+}
+
+
+/// One canonical form for caller IDs: `156…`, `86156…`, `0086…`, `+86…` all
+/// become `+86156…`, matching the SMS From normalisation.
+fn normalize_caller_number(raw: &str) -> String {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    let trimmed = raw.trim();
+    if let Some(rest) = digits.strip_prefix("0086") {
+        return format!("+86{rest}");
+    }
+    if digits.len() == 11 && digits.starts_with('1') {
+        return format!("+86{digits}");
+    }
+    if digits.len() == 13 && digits.starts_with("86") {
+        return format!("+{digits}");
+    }
+    if trimmed.starts_with('+') && digits.len() > 2 {
+        return format!("+{digits}");
+    }
+    if digits.is_empty() {
+        return trimmed.to_string();
+    }
+    format!("+{digits}")
 }
