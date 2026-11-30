@@ -2369,6 +2369,30 @@ fn decide_media_path(
 /// `PJSUA_CALL_MEDIA_ACTIVE` (see `pjsua-safe/src/endpoint.rs`'s
 /// `on_call_media_state_cb`).
 #[allow(clippy::too_many_arguments)]
+/// Places one PJSIP call, retrying briefly when PJSUA reports PJ_ETOOMANY
+/// (70010): disconnected calls release their slots asynchronously, so a call
+/// arriving immediately after a hangup can find the table momentarily full.
+fn make_call_with_retry(
+    account: &Account,
+    dest_uri: &str,
+    headers: &[(&str, &str)],
+) -> Result<Call, String> {
+    let mut last = String::new();
+    for attempt in 0..3 {
+        match Call::make(account, dest_uri, None, headers) {
+            Ok(call) => return Ok(call),
+            Err(e) => {
+                last = e.to_string();
+                if !last.contains("70010") || attempt == 2 {
+                    return Err(last);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        }
+    }
+    Err(last)
+}
+
 fn bridge_call(
     endpoint: &Endpoint,
     account: &Account,
@@ -2455,12 +2479,12 @@ fn bridge_call(
                 );
             }
         }
-        Call::make(account, &pbx_uri, None, &headers)
+        make_call_with_retry(account, &pbx_uri, &headers)
             .map_err(|e| BridgeError::Ims(format!("PBX-side call failed: {e}")))?
     };
 
     let veth_uri = format!("sip:agent-a@{leg_addr}:{leg_port}");
-    let veth_call = match Call::make(account, &veth_uri, None, &[]) {
+    let veth_call = match make_call_with_retry(account, &veth_uri, &[]) {
         Ok(call) => call,
         Err(e) => {
             // The phone leg is already ringing/connected when the veth leg is

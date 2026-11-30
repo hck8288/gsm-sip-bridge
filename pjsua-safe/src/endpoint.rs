@@ -325,6 +325,12 @@ impl Endpoint {
 
                 let mut cfg: pjsua_sys::pjsua_config = std::mem::zeroed();
                 pjsua_sys::pjsua_config_default(&mut cfg);
+                // Each bridged cellular call needs two call slots (phone leg
+                // + veth leg) and PJSIP only frees a slot asynchronously after
+                // the disconnected dialog is destroyed. The 4-slot default
+                // was exhausted by back-to-back incoming calls, after which
+                // every new attempt failed with 70010 and was answered 480.
+                cfg.max_calls = 8;
                 cfg.cb.on_call_media_state = Some(on_call_media_state_cb);
                 cfg.cb.on_call_state = Some(on_call_state_cb);
                 cfg.cb.on_incoming_call = Some(on_incoming_call_cb);
