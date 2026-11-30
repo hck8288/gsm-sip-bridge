@@ -1711,6 +1711,37 @@ fn push_recent_call(
         .push(record);
 }
 
+/// Only one cellular call may be building/bridging at a time. Without this,
+/// back-to-back incoming calls each allocate a phone leg and a veth leg while
+/// the previous call's disconnected dialogs are still waiting for their final
+/// ACK; PJSUA's call table fills up and every later call fails with 70010
+/// (answered 480 to the carrier). A second inbound call while one is active is
+/// busy, which is the correct single-line behaviour.
+static INBOUND_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+struct InboundGuard;
+
+impl InboundGuard {
+    fn acquire() -> Option<Self> {
+        INBOUND_ACTIVE
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for InboundGuard {
+    fn drop(&mut self) {
+        INBOUND_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_connection(
     stream: TcpStream,
@@ -1784,6 +1815,36 @@ fn handle_connection(
                 "expected IncomingCall, StatusQuery, or SmsReceived as the first message on a control connection, got {other:?}"
             )));
         }
+    };
+    let Some(_inbound_guard) = InboundGuard::acquire() else {
+        tracing::warn!(
+            card_id = %card_id,
+            call_id = %call_id,
+            caller = %caller,
+            "another cellular call is still active; rejecting this inbound call as busy"
+        );
+        write_msg(
+            &mut writer,
+            &ControlMessage::BridgeFailed {
+                call_id: call_id.clone(),
+                reason: control::reason::PBX_UNREACHABLE.to_string(),
+            },
+        )
+        .map_err(BridgeError::Ims)?;
+        push_recent_call(
+            recent_calls,
+            card_id,
+            CallRecord {
+                call_id,
+                caller,
+                outcome: "declined:busy".to_string(),
+                started_at: now_unix(),
+                ended_at: Some(now_unix()),
+                phone_codec: None,
+                media_path: None,
+            },
+        );
+        return Ok(());
     };
     tracing::info!(card_id = %card_id, call_id = %call_id, caller = %caller, "incoming VoWiFi call signaled by Agent A");
     let started_at = now_unix();
@@ -2378,15 +2439,15 @@ fn make_call_with_retry(
     headers: &[(&str, &str)],
 ) -> Result<Call, String> {
     let mut last = String::new();
-    for attempt in 0..3 {
+    for attempt in 0..4 {
         match Call::make(account, dest_uri, None, headers) {
             Ok(call) => return Ok(call),
             Err(e) => {
                 last = e.to_string();
-                if !last.contains("70010") || attempt == 2 {
+                if !last.contains("70010") || attempt == 3 {
                     return Err(last);
                 }
-                std::thread::sleep(std::time::Duration::from_millis(250));
+                std::thread::sleep(std::time::Duration::from_millis(500));
             }
         }
     }
