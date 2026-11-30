@@ -1801,7 +1801,7 @@ fn handle_connection(
         line_msisdn.unwrap_or(""),
     ) {
         Ok((mut pbx_call, mut veth_call)) => {
-            write_msg(
+            if let Err(e) = write_msg(
                 &mut writer,
                 &ControlMessage::BridgeReady {
                     call_id: call_id.clone(),
@@ -1810,8 +1810,14 @@ fn handle_connection(
                     // (`ims::agent`'s UAS), not this control channel.
                     veth_rtp_port: 0,
                 },
-            )
-            .map_err(BridgeError::Ims)?;
+            ) {
+                // Same leak as the veth-make failure above: both legs are
+                // already live, and an early return would leave them to time
+                // out instead of freeing their call slots now.
+                let _ = pbx_call.hangup();
+                let _ = veth_call.hangup();
+                return Err(BridgeError::Ims(e));
+            }
 
             // Read Agent A's messages on a thread from here on. While the PBX
             // rings we must still notice a `CallEnded` (the caller gave up) —
@@ -2424,7 +2430,7 @@ fn bridge_call(
     // around the veth-side call further down: nothing reads this account's
     // identity for that leg, and a PJSIP dialog never re-reads it once its
     // INVITE has been sent.
-    let pbx_call = {
+    let mut pbx_call = {
         let _guard = call_placement_lock
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -2454,8 +2460,18 @@ fn bridge_call(
     };
 
     let veth_uri = format!("sip:agent-a@{leg_addr}:{leg_port}");
-    let veth_call = Call::make(account, &veth_uri, None, &[])
-        .map_err(|e| BridgeError::Ims(format!("veth-side call failed: {e}")))?;
+    let veth_call = match Call::make(account, &veth_uri, None, &[]) {
+        Ok(call) => call,
+        Err(e) => {
+            // The phone leg is already ringing/connected when the veth leg is
+            // placed. Returning here without hanging it up leaked one PJSIP
+            // call per failure; after a few consecutive calls every new
+            // inbound attempt failed with `pjsua_call_make_call` 70010
+            // (PJ_ETOOMANY) and was answered 480 to the carrier.
+            let _ = pbx_call.hangup();
+            return Err(BridgeError::Ims(format!("veth-side call failed: {e}")));
+        }
+    };
 
     endpoint.pair_calls(pbx_call.call_id(), veth_call.call_id());
     tracing::info!(
